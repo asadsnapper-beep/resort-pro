@@ -20,9 +20,11 @@ import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import site.resortpro.android.core.network.RateQuoteDto
 import site.resortpro.android.core.network.WalkInBookingDto
 import site.resortpro.android.feature.walkin.CapturedDocument
 import site.resortpro.android.feature.walkin.WalkInUiState
+import site.resortpro.android.ui.WalkInQuoteCard
 import site.resortpro.android.ui.WalkInSuccessScreen
 import site.resortpro.android.ui.WalkInExitGuard
 import site.resortpro.android.ui.theme.ResortProTheme
@@ -102,6 +104,28 @@ class WalkInConfirmationScreenTest {
         click("Up")
         compose.onNodeWithText("Discard this walk-in?").assertDoesNotExist()
         compose.runOnIdle { assertEquals(1, leaves) }
+    }
+
+    @Test fun usdQuoteAndConfirmationUseCurrency() {
+        val state = WalkInUiState(
+            checkIn = "2026-12-01", checkOut = "2026-12-02",
+            quote = RateQuoteDto("r1", 120.0, effectivePrice = 120.0),
+            createdBooking = WalkInBookingDto("b1", "g1", "TEST-123", "CHECKED_IN", 120.0),
+        )
+        compose.setContent { ResortProTheme {
+            Column {
+                WalkInQuoteCard(state, "USD")
+                WalkInSuccessScreen(state, {}, {}, {}, "USD")
+            }
+        } }
+        compose.onNodeWithText("USD 120.00").assertIsDisplayed()
+        compose.onNodeWithText("Room — · USD 120.00").assertIsDisplayed()
+    }
+
+    @Test fun bdtConfirmationUsesCurrency() {
+        val state = WalkInUiState(createdBooking = WalkInBookingDto("b1", "g1", "TEST-123", "CHECKED_IN", 120.0))
+        compose.setContent { ResortProTheme { WalkInSuccessScreen(state, {}, {}, {}, "BDT") } }
+        compose.onNodeWithText("Room — · BDT 120.00").assertIsDisplayed()
     }
 
     @Test fun successAppearsWhileDocumentsAreUploading() {

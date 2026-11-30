@@ -105,6 +105,12 @@ class AuthRepository(
         }
         val data: LoginData = response.requireData()
         sessionStore.setAccessToken(data.token)
+        val tenantCacheKey = cacheKey("session-tenant:$baseUrl", data.tenant.id)
+        if (data.tenant.currency.isNullOrBlank()) {
+            cacheDao.delete(tenantCacheKey)
+        } else {
+            cacheDao.upsert(CacheEntryEntity(tenantCacheKey, json.encodeToString(data.tenant), System.currentTimeMillis()))
+        }
         runCatching { scheduleRenewal() }
         AuthenticatedSession(user = data.user, tenant = data.tenant)
     }
@@ -114,7 +120,15 @@ class AuthRepository(
             val result = restoreSavedSession(
                 hasCookie = { cookieJar.hasRefreshCookie(baseUrl) },
                 refresh = { refreshCoordinator.refreshToken(failedToken = null) != null },
-                loadSession = { AuthenticatedSession(user = api.me().requireData()) },
+                loadSession = {
+                    val user = api.me().requireData()
+                    val tenant = user.tenantId?.let { id ->
+                        cacheDao.get(cacheKey("session-tenant:$baseUrl", id))?.payload
+                            ?.let { runCatching { json.decodeFromString<TenantDto>(it) }.getOrNull() }
+                            ?.takeIf { it.id == id }
+                    }
+                    AuthenticatedSession(user = user, tenant = tenant)
+                },
                 clearSession = refreshCoordinator::clearSession,
             )
             if (result is SessionRestoreResult.Restored) runCatching { scheduleRenewal() }

@@ -64,8 +64,6 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.core.content.FileProvider
 import java.io.File
-import java.text.NumberFormat
-import java.util.Locale
 import site.resortpro.android.core.media.DocumentImage
 import site.resortpro.android.core.media.MAX_GUEST_DOCUMENTS
 import site.resortpro.android.core.media.copyIntoDocumentCache
@@ -86,9 +84,10 @@ fun WalkInScreen(
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     LaunchedEffect(Unit) { viewModel.prepare() }
+    val currency = session.tenant?.currency
 
     if (state.createdBooking != null) {
-        WalkInSuccessScreen(state, viewModel::startAnother, viewModel::retryDocuments, onBack)
+        WalkInSuccessScreen(state, viewModel::startAnother, viewModel::retryDocuments, onBack, currency)
         return
     }
 
@@ -178,6 +177,7 @@ fun WalkInScreen(
                 items(state.availableRooms, key = RoomDto::id) { room ->
                     WalkInRoomCard(
                         room = room,
+                        currency = currency,
                         selected = room.id == state.selectedRoomId,
                         enabled = !state.isSubmitting,
                         onClick = { viewModel.selectRoom(room.id) },
@@ -277,7 +277,7 @@ fun WalkInScreen(
                 }
             }
 
-            item { WalkInQuoteCard(state) }
+            item { WalkInQuoteCard(state, currency) }
 
             item {
                 if (BuildConfig.OFFLINE_UI_PREVIEW) {
@@ -374,7 +374,7 @@ private fun WalkInSection(title: String, content: @Composable ColumnScope.() -> 
 }
 
 @Composable
-private fun WalkInRoomCard(room: RoomDto, selected: Boolean, enabled: Boolean, onClick: () -> Unit) {
+private fun WalkInRoomCard(room: RoomDto, currency: String?, selected: Boolean, enabled: Boolean, onClick: () -> Unit) {
     Card(
         modifier = Modifier
             .fillMaxWidth()
@@ -395,7 +395,7 @@ private fun WalkInRoomCard(room: RoomDto, selected: Boolean, enabled: Boolean, o
                 )
             }
             Column(horizontalAlignment = Alignment.End) {
-                Text(formatWalkInMoney(room.basePrice), fontWeight = FontWeight.SemiBold)
+                Text(formatMoney(room.basePrice, currency), fontWeight = FontWeight.SemiBold)
                 Text(if (selected) "Selected" else "Select", color = MaterialTheme.colorScheme.primary)
             }
         }
@@ -425,7 +425,7 @@ private fun GuestCounter(
 }
 
 @Composable
-private fun WalkInQuoteCard(state: WalkInUiState) {
+internal fun WalkInQuoteCard(state: WalkInUiState, currency: String?) {
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text("Server price quote", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
@@ -445,7 +445,7 @@ private fun WalkInQuoteCard(state: WalkInUiState) {
                     Text("${state.nights} night${if (state.nights == 1) "" else "s"}")
                     quote.resolved?.planName?.let { Text("Rate plan: $it") }
                     Text(
-                        formatWalkInMoney(state.estimatedTotal ?: 0.0),
+                        formatMoney(state.estimatedTotal ?: 0.0, currency),
                         style = MaterialTheme.typography.headlineSmall,
                         fontWeight = FontWeight.Bold,
                     )
@@ -461,6 +461,7 @@ internal fun WalkInSuccessScreen(
     onAnother: () -> Unit,
     onRetryDocuments: () -> Unit,
     onDone: () -> Unit,
+    currency: String? = null,
 ) {
     val booking = state.createdBooking ?: return
     Scaffold(modifier = Modifier.statusBarsPadding()) { innerPadding ->
@@ -477,7 +478,7 @@ internal fun WalkInSuccessScreen(
                 color = MaterialTheme.colorScheme.primary,
             )
             Text(
-                "Room ${booking.room?.number ?: "—"} · ${formatWalkInMoney(booking.totalAmount)}",
+                "Room ${booking.room?.number ?: "—"} · ${formatMoney(booking.totalAmount, currency)}",
                 modifier = Modifier.padding(top = 8.dp, bottom = 24.dp),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -555,12 +556,6 @@ private fun paymentLabel(method: String): String = when (method) {
 private fun String.displayWalkInLabel(): String = lowercase()
     .replace('_', ' ')
     .replaceFirstChar { it.titlecase() }
-
-private fun formatWalkInMoney(value: Double): String {
-    val formatter = NumberFormat.getNumberInstance(Locale.forLanguageTag("en-BD"))
-    formatter.maximumFractionDigits = 0
-    return "৳${formatter.format(value)}"
-}
 
 /**
  * Photograph, or pick, the documents the guest just handed over.

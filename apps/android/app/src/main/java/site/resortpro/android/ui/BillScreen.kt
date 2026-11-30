@@ -11,7 +11,6 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import java.text.NumberFormat
 import site.resortpro.android.R
 import site.resortpro.android.feature.auth.RolePolicy
 import site.resortpro.android.feature.guests.BillState
@@ -42,10 +41,7 @@ internal fun BillContent(state: BillState, onBack: () -> Unit, onRetry: () -> Un
                 }
                 state.bill != null -> {
                     val bill = state.bill
-                    fun money(n: Double): String = bill.currency + " " + NumberFormat.getNumberInstance().apply {
-                        minimumFractionDigits = 2
-                        maximumFractionDigits = 2
-                    }.format(n)
+                    fun money(n: Double): String = formatMoney(n, bill.currency)
                     item {
                         Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)) {
                             Column(Modifier.padding(20.dp)) {
