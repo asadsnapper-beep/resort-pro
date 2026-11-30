@@ -57,7 +57,7 @@ class PreviewCheckoutScreenTest {
         var opened: String? = null
         compose.setContent {
             ResortProTheme {
-                BookingDetailsContent(BookingDetailsState(booking = booking("CHECKED_IN")), {}, {}, true) { opened = it }
+                BookingDetailsContent(BookingDetailsState(booking = booking("CHECKED_IN")), {}, {}, true, onOpenCheckoutPreview = { opened = it })
             }
         }
         val action = context.getString(R.string.preview_checkout_open)
@@ -69,7 +69,7 @@ class PreviewCheckoutScreenTest {
     @Test fun confirmedBookingDoesNotOfferCheckout() {
         compose.setContent {
             ResortProTheme {
-                BookingDetailsContent(BookingDetailsState(booking = booking("CONFIRMED")), {}, {}, true) {}
+                BookingDetailsContent(BookingDetailsState(booking = booking("CONFIRMED")), {}, {}, true, onOpenCheckoutPreview = {})
             }
         }
         compose.onNodeWithText(context.getString(R.string.preview_checkout_open)).assertDoesNotExist()
@@ -78,7 +78,7 @@ class PreviewCheckoutScreenTest {
     @Test fun hiddenPaymentCannotOfferCheckout() {
         compose.setContent {
             ResortProTheme {
-                BookingDetailsContent(BookingDetailsState(booking = booking("CHECKED_IN")), {}, {}, false) {}
+                BookingDetailsContent(BookingDetailsState(booking = booking("CHECKED_IN")), {}, {}, false, onOpenCheckoutPreview = {})
             }
         }
         compose.onNodeWithText(context.getString(R.string.preview_checkout_open)).assertDoesNotExist()
