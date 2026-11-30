@@ -315,4 +315,8 @@
     <string name="bill_no_checkout">Viewing only. Checkout and payment are not available here yet.</string>
     <string name="bill_load_error">Could not load the current bill.</string>
     <string name="bill_refresh">Refresh bill</string>
+    <string name="walk_discard_title">Discard this walk-in?</string>
+    <string name="walk_discard_body">The guest details you entered will be lost.</string>
+    <string name="walk_discard_keep">Keep editing</string>
+    <string name="walk_discard_confirm">Discard</string>
 </resources>

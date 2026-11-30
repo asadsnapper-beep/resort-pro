@@ -21,12 +21,14 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import android.graphics.BitmapFactory
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -90,6 +92,7 @@ fun WalkInScreen(
         return
     }
 
+    WalkInExitGuard(state, onBack) { requestBack ->
     Scaffold(modifier = Modifier.statusBarsPadding()) { innerPadding ->
         LazyColumn(
             modifier = Modifier
@@ -104,7 +107,7 @@ fun WalkInScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    TextButton(onClick = onBack, enabled = !state.isSubmitting) { Text("Back") }
+                    TextButton(onClick = requestBack, enabled = !state.isSubmitting) { Text("Back") }
                     TextButton(onClick = onLogout, enabled = !state.isSubmitting) { Text("Sign out") }
                 }
                 Text(stringResource(R.string.walk_title), style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
@@ -228,7 +231,10 @@ fun WalkInScreen(
                         enabled = !state.isSubmitting,
                         minLines = 2,
                     )
-                    if (BuildConfig.OFFLINE_UI_PREVIEW) PreviewGuestPortrait(enabled = !state.isSubmitting)
+                    if (BuildConfig.OFFLINE_UI_PREVIEW) PreviewGuestPortrait(
+                        enabled = !state.isSubmitting,
+                        onPhotoChanged = viewModel::setPreviewGuestPhotoPresent,
+                    )
                     GuestDocumentCapture(
                         documents = state.documents,
                         documentType = state.documentType,
@@ -290,6 +296,39 @@ fun WalkInScreen(
             item { Spacer(modifier = Modifier.height(24.dp)) }
         }
     }
+    }
+}
+
+@Composable
+internal fun WalkInExitGuard(state: WalkInUiState, onBack: () -> Unit, content: @Composable (() -> Unit) -> Unit) {
+    var showDiscard by rememberSaveable { mutableStateOf(false) }
+    val requestBack: () -> Unit = {
+        when {
+            state.createdBooking != null -> onBack()
+            state.isSubmitting -> Unit
+            state.isDirty -> showDiscard = true
+            else -> onBack()
+        }
+    }
+    BackHandler(enabled = state.createdBooking == null) { requestBack() }
+    if (showDiscard && !state.isSubmitting && state.createdBooking == null) {
+        AlertDialog(
+            onDismissRequest = { showDiscard = false },
+            title = { Text(stringResource(R.string.walk_discard_title)) },
+            text = { Text(stringResource(R.string.walk_discard_body)) },
+            confirmButton = {
+                TextButton(onClick = { showDiscard = false; onBack() }) {
+                    Text(stringResource(R.string.walk_discard_confirm))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDiscard = false }) {
+                    Text(stringResource(R.string.walk_discard_keep))
+                }
+            },
+        )
+    }
+    content(requestBack)
 }
 
 @Composable

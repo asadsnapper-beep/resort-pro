@@ -14,6 +14,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -71,11 +72,12 @@ internal class PreviewPortraitViewModel : ViewModel() {
 }
 
 @Composable
-internal fun PreviewGuestPortrait(enabled: Boolean) {
+internal fun PreviewGuestPortrait(enabled: Boolean, onPhotoChanged: (Boolean) -> Unit) {
     // The ordinary debug app has a real API. Never enable this control there.
     if (!BuildConfig.OFFLINE_UI_PREVIEW) return
     val model: PreviewPortraitViewModel = viewModel()
     val path by model.photo.collectAsStateWithLifecycle()
+    LaunchedEffect(path) { onPhotoChanged(path != null) }
     val context = LocalContext.current
     var pendingFile by rememberSaveable { mutableStateOf<String?>(null) }
     var error by remember { mutableStateOf(false) }
@@ -86,7 +88,10 @@ internal fun PreviewGuestPortrait(enabled: Boolean) {
             if (decodeThumbnail(pending) == null) {
                 File(pending).delete()
                 error = true
-            } else error = !model.replace(pending)
+            } else {
+                error = !model.replace(pending)
+                if (!error) onPhotoChanged(true)
+            }
         } else {
             pending?.let { File(it).delete() }
         }
@@ -99,7 +104,10 @@ internal fun PreviewGuestPortrait(enabled: Boolean) {
             else if (decodeThumbnail(file.absolutePath) == null) {
                 file.delete()
                 error = true
-            } else error = !model.replace(file.absolutePath)
+            } else {
+                error = !model.replace(file.absolutePath)
+                if (!error) onPhotoChanged(true)
+            }
         }
     }
 
@@ -129,7 +137,7 @@ internal fun PreviewGuestPortrait(enabled: Boolean) {
                 error = true
             }
         },
-        onRemove = { model.remove(); error = false },
+        onRemove = { model.remove(); onPhotoChanged(false); error = false },
     )
 }
 

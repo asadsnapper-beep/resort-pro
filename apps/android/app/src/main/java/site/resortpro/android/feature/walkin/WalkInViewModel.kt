@@ -36,6 +36,12 @@ data class WalkInUiState(
     val availableRooms: List<RoomDto> = emptyList(),
     val hasAvailabilityResult: Boolean = false,
     val selectedRoomId: String? = null,
+    /** Defaults are retained so automatic room selection is not a user edit. */
+    val initialCheckIn: String = checkIn,
+    val initialCheckOut: String = checkOut,
+    val initialSelectedRoomId: String? = selectedRoomId,
+    val initialRoomCaptured: Boolean = false,
+    val hasPreviewGuestPhoto: Boolean = false,
     val quote: RateQuoteDto? = null,
     val validation: WalkInValidation = WalkInValidation(),
     val isLoadingRooms: Boolean = false,
@@ -53,6 +59,15 @@ data class WalkInUiState(
     /** A retry of the photographs is in flight. */
     val isUploadingDocuments: Boolean = false,
 ) {
+    val isDirty: Boolean get() =
+        guestName.isNotEmpty() || guestPhone.isNotEmpty() ||
+        checkIn != initialCheckIn || checkOut != initialCheckOut ||
+        selectedRoomId != initialSelectedRoomId ||
+        adults != 1 || children != 0 || roomNotes.isNotEmpty() ||
+        paymentMethod != "CASH" || advanceAmount.isNotEmpty() ||
+        documentType != GuestDocumentType.NATIONAL_ID || documents.isNotEmpty() ||
+        hasPreviewGuestPhoto
+
     val selectedRoom: RoomDto? get() = availableRooms.firstOrNull { it.id == selectedRoomId }
     val nights: Int get() = nightsBetween(checkIn, checkOut)
     val estimatedTotal: Double?
@@ -148,6 +163,10 @@ class WalkInViewModel(
         mutableState.update { it.copy(documents = it.documents.filterNot { doc -> doc.path == path }) }
     }
 
+    fun setPreviewGuestPhotoPresent(present: Boolean) {
+        mutableState.update { it.copy(hasPreviewGuestPhoto = present) }
+    }
+
     fun setDocumentType(docType: String) {
         mutableState.update { it.copy(documentType = docType) }
     }
@@ -194,10 +213,16 @@ class WalkInViewModel(
                 .onSuccess { rooms ->
                     if (!availabilityVersion.isCurrent(requestVersion)) return@onSuccess
                     mutableState.update {
+                        val autoRoom = rooms.firstOrNull()?.id
+                        val captureInitialRoom = !it.initialRoomCaptured &&
+                            it.checkIn == it.initialCheckIn && it.checkOut == it.initialCheckOut
                         it.copy(
                             isLoadingRooms = false,
                             availableRooms = rooms,
                             hasAvailabilityResult = true,
+                            selectedRoomId = autoRoom,
+                            initialSelectedRoomId = if (captureInitialRoom) autoRoom else it.initialSelectedRoomId,
+                            initialRoomCaptured = it.initialRoomCaptured || captureInitialRoom,
                         )
                     }
                     rooms.firstOrNull()?.let { selectRoom(it.id) }

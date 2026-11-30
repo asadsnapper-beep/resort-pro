@@ -1,10 +1,22 @@
 package site.resortpro.android
 
+import androidx.activity.OnBackPressedDispatcher
+import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
+import androidx.compose.foundation.layout.Column
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -12,11 +24,85 @@ import site.resortpro.android.core.network.WalkInBookingDto
 import site.resortpro.android.feature.walkin.CapturedDocument
 import site.resortpro.android.feature.walkin.WalkInUiState
 import site.resortpro.android.ui.WalkInSuccessScreen
+import site.resortpro.android.ui.WalkInExitGuard
 import site.resortpro.android.ui.theme.ResortProTheme
 
 @RunWith(AndroidJUnit4::class)
 class WalkInConfirmationScreenTest {
     @get:Rule val compose = createComposeRule()
+    private lateinit var backDispatcher: OnBackPressedDispatcher
+
+    private fun showForm(initial: WalkInUiState = WalkInUiState(), onLeave: () -> Unit) {
+        compose.setContent {
+            var state by remember { mutableStateOf(initial) }
+            backDispatcher = checkNotNull(LocalOnBackPressedDispatcherOwner.current).onBackPressedDispatcher
+            ResortProTheme {
+                WalkInExitGuard(state, onLeave) { requestBack ->
+                    Column {
+                        TextButton(onClick = requestBack) { Text("Up") }
+                        TextButton(onClick = { state = state.copy(paymentMethod = "CARD") }) { Text("Card") }
+                        Text("Payment: ${state.paymentMethod}")
+                    }
+                }
+            }
+        }
+    }
+
+    private fun click(label: String) {
+        compose.onNodeWithText(label).assertIsDisplayed()
+            .performSemanticsAction(SemanticsActions.OnClick) { it() }
+        compose.waitForIdle()
+    }
+
+    @Test fun untouchedSystemBackLeavesWithoutDialog() {
+        var leaves = 0
+        showForm { leaves++ }
+        compose.runOnIdle { backDispatcher.onBackPressed() }
+        compose.runOnIdle { assertEquals(1, leaves) }
+        compose.onNodeWithText("Discard this walk-in?").assertDoesNotExist()
+    }
+
+    @Test fun dirtyUpAndKeepEditingPreservesPayment() {
+        var leaves = 0
+        showForm { leaves++ }
+        click("Card")
+        click("Up")
+        compose.onNodeWithText("Discard this walk-in?").assertIsDisplayed()
+        compose.onNodeWithText("The guest details you entered will be lost.").assertIsDisplayed()
+        click("Keep editing")
+        compose.onNodeWithText("Discard this walk-in?").assertDoesNotExist()
+        compose.onNodeWithText("Payment: CARD").assertIsDisplayed()
+        compose.runOnIdle { assertEquals(0, leaves) }
+    }
+
+    @Test fun dirtySystemBackAndDiscardLeaves() {
+        var leaves = 0
+        showForm { leaves++ }
+        click("Card")
+        compose.runOnIdle { backDispatcher.onBackPressed() }
+        compose.onNodeWithText("Discard this walk-in?").assertIsDisplayed()
+        click("Discard")
+        compose.runOnIdle { assertEquals(1, leaves) }
+    }
+
+    @Test fun submittingBackAndUpDoNothing() {
+        var leaves = 0
+        showForm(WalkInUiState(paymentMethod = "CARD", isSubmitting = true)) { leaves++ }
+        compose.runOnIdle { backDispatcher.onBackPressed() }
+        click("Up")
+        compose.onNodeWithText("Discard this walk-in?").assertDoesNotExist()
+        compose.onNodeWithText("Payment: CARD").assertIsDisplayed()
+        compose.runOnIdle { assertEquals(0, leaves) }
+    }
+
+    @Test fun successfulBookingUpLeavesWithoutDialog() {
+        var leaves = 0
+        val booking = WalkInBookingDto("b1", "g1", "SAMPLE-123", "CHECKED_IN", 5000.0)
+        showForm(WalkInUiState(paymentMethod = "CARD", createdBooking = booking)) { leaves++ }
+        click("Up")
+        compose.onNodeWithText("Discard this walk-in?").assertDoesNotExist()
+        compose.runOnIdle { assertEquals(1, leaves) }
+    }
 
     @Test fun successAppearsWhileDocumentsAreUploading() {
         val state = WalkInUiState(

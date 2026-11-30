@@ -317,4 +317,8 @@
     <string name="bill_no_checkout">শুধু দেখা যাবে। এখানে এখনো চেক-আউট বা পেমেন্ট করা যায় না।</string>
     <string name="bill_load_error">বর্তমান বিল আনা যায়নি।</string>
     <string name="bill_refresh">বিল হালনাগাদ করুন</string>
+    <string name="walk_discard_title">এই ওয়াক-ইন বাতিল করবেন?</string>
+    <string name="walk_discard_body">আপনি যে অতিথির তথ্য লিখেছেন তা হারিয়ে যাবে।</string>
+    <string name="walk_discard_keep">সম্পাদনা চালিয়ে যান</string>
+    <string name="walk_discard_confirm">বাতিল করুন</string>
 </resources>
