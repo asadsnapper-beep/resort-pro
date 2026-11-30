@@ -40,6 +40,25 @@ class HousekeepingPolicyTest {
         assertEquals(tasks, HousekeepingPolicy.filter(tasks, HousekeepingFilter.ALL))
     }
 
+    @Test
+    fun summaryCountsStatusesWithoutTreatingSkippedOrUnknownAsCompleted() {
+        val summary = HousekeepingPolicy.summary(listOf(
+            task("one", "PENDING"), task("two", "PENDING"), task("three", "IN_PROGRESS"),
+            task("four", "COMPLETED"), task("five", "SKIPPED"), task("six", "UNKNOWN"),
+        ))
+        assertEquals(2, summary.pending)
+        assertEquals(1, summary.inProgress)
+        assertEquals(1, summary.completed)
+    }
+
+    @Test
+    fun emptySummaryIsZero() {
+        val summary = HousekeepingPolicy.summary(emptyList())
+        assertEquals(0, summary.pending)
+        assertEquals(0, summary.inProgress)
+        assertEquals(0, summary.completed)
+    }
+
     private fun task(id: String, status: String) = HousekeepingTaskDto(
         id = id,
         roomId = "room-$id",

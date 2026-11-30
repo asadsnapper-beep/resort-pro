@@ -1,5 +1,5 @@
 import type { FastifyInstance } from 'fastify';
-import { requireAuth } from '../middleware/auth';
+import { requireAuth, requireRole } from '../middleware/auth';
 import { ok } from '../utils/response';
 import { tenantTodayRange } from '../utils/tenant-day';
 import dayjs from 'dayjs';
@@ -170,7 +170,7 @@ export async function dashboardRoutes(app: FastifyInstance) {
       summary: 'Full owner analytics — KPIs, revenue breakdown, guest stats, booking insights',
       security: [{ bearerAuth: [] }],
     },
-    preHandler: requireAuth,
+    preHandler: requireRole('OWNER', 'MANAGER'),
     handler: async (request) => {
       const { db } = request;
 

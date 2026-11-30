@@ -8,6 +8,7 @@ import okhttp3.HttpUrl.Companion.toHttpUrl
 import retrofit2.Retrofit
 import retrofit2.converter.kotlinx.serialization.asConverterFactory
 import site.resortpro.android.BuildConfig
+import site.resortpro.android.core.network.OfflinePreviewInterceptor
 import site.resortpro.android.core.network.AuthApi
 import site.resortpro.android.core.network.AuthHeaderInterceptor
 import site.resortpro.android.core.network.RefreshCoordinator
@@ -18,9 +19,12 @@ import site.resortpro.android.core.security.LastResortStore
 import site.resortpro.android.core.security.SecureRefreshCookieJar
 import site.resortpro.android.core.security.SessionStore
 import site.resortpro.android.feature.auth.AuthRepository
+import site.resortpro.android.feature.auth.SessionRenewalWorker
+import site.resortpro.android.feature.frontdesk.FrontDeskRepository
 import site.resortpro.android.feature.rooms.RoomsRepository
 import site.resortpro.android.feature.housekeeping.HousekeepingRepository
 import site.resortpro.android.feature.housekeeping.HousekeepingSyncWorker
+import site.resortpro.android.feature.guests.GuestsRepository
 import site.resortpro.android.feature.walkin.WalkInRepository
 
 class AppContainer(context: Context) {
@@ -42,6 +46,7 @@ class AppContainer(context: Context) {
     private val database = ResortProDatabase.create(context)
 
     private val refreshClient = OkHttpClient.Builder()
+        .apply { if (BuildConfig.OFFLINE_UI_PREVIEW) addInterceptor(OfflinePreviewInterceptor()) }
         .cookieJar(cookieJar)
         .build()
 
@@ -73,13 +78,19 @@ class AppContainer(context: Context) {
         cookieJar = cookieJar,
         refreshCoordinator = refreshCoordinator,
         cacheDao = database.cacheDao(),
+        scheduleRenewal = { SessionRenewalWorker.schedule(context) },
+        cancelRenewal = { SessionRenewalWorker.cancel(context) },
     )
+
+    val frontDeskRepository = FrontDeskRepository(authApi)
 
     val roomsRepository = RoomsRepository(
         api = authApi,
         json = json,
         cacheDao = database.cacheDao(),
     )
+
+    val guestsRepository = GuestsRepository(authApi)
 
     val housekeepingRepository = HousekeepingRepository(
         api = authApi,

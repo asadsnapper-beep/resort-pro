@@ -1,6 +1,9 @@
 node_modules
 dist
 release
+# Android source sets are code, not release build output.
+!apps/android/app/src/release/
+!apps/android/app/src/release/**
 .next
 .turbo
 *.env

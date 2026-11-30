@@ -36,9 +36,11 @@ data class DocumentUploadOutcome(
         get() = when {
             failed == 0 -> null
             pending.isEmpty() && failed == total ->
-                "Checked in, but the photos could not be read. Take them again from the guest's profile."
+                "Checked in, but the photos could not be read or uploaded. Follow your resort's ID procedure."
             pending.isEmpty() ->
-                "Checked in. $failed of $total photos could not be read — take those again from the guest's profile."
+                "Checked in. $failed of $total photos could not be read or uploaded. Follow your resort's ID procedure."
+            failed > pending.size ->
+                "Checked in. ${pending.size} photos can be retried, but ${failed - pending.size} could not be read. Follow your resort's ID procedure for those."
             failed == total ->
                 "Checked in, but the photos did not upload. Tap Retry — they are still on this phone."
             else ->

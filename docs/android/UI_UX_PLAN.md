@@ -153,6 +153,17 @@ upload failure ও retry/reconciliation এবং camera → booking → upload 
 retrieval-এর end-to-end test শেষ না হওয়া পর্যন্ত বাস্তব ID-এর জন্য প্রস্তুত নয়।
 S3/R2 private delivery নিশ্চিত না হলে upload বন্ধ থাকা প্রয়োজন।
 
+**পরে করতে হবে — বাস্তব guest photo (২২ নভেম্বর ২০২৬):** Offline preview-তে
+guest portrait ও ID document আলাদা করে তোলা, দেখা ও সরানোর UI আছে; ছবি
+সার্ভারে যায় না। বাস্তব portrait-এর private, tenant-scoped storage/API ও
+capture/view/delete permission এখনও তৈরি বা যাচাই হয়নি। ছবি বাধ্যতামূলক কি
+না, সম্মতি, মেয়াদ, মুছে ফেলা ও ID front/back-এর নিয়ম ঠিক করতে হবে। তারপর
+synthetic image ও আলাদা non-production account দিয়ে upload, failure/retry,
+tenant isolation, privacy এবং lifecycle যাচাই করতে হবে। বাস্তব ছবি ব্যবহার
+বা release-ready দাবি করার আগে এসব সিদ্ধান্ত ও পরীক্ষা শেষ করতে হবে।
+ID-document upload-এর বিদ্যমান code-কে guest portrait storage ধরে নেওয়া যাবে
+না। বিস্তারিত follow-up: [GUEST_PHOTO_FOLLOW_UP.md](GUEST_PHOTO_FOLLOW_UP.md)।
+
 ### ৬.৪ Housekeeping ও offline
 
 - Staff শুধু নিজের task দেখবেন; overview role অনুমতিপ্রাপ্ত scope দেখবেন।

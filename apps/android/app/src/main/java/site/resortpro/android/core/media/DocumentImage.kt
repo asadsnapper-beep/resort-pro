@@ -95,8 +95,10 @@ fun File.readAsUploadableJpeg(): ByteArray? {
  * app on the phone and by whoever picks it up, and it outlives the check-in
  * that needed it.
  */
-fun Context.newDocumentCaptureFile(): File =
-    File(cacheDir, "$DOCUMENT_CAPTURE_PREFIX${System.currentTimeMillis()}.jpg")
+fun Context.newDocumentCaptureFile(): File = newDocumentCaptureFileIn(cacheDir)
+
+internal fun newDocumentCaptureFileIn(directory: File): File =
+    File.createTempFile(DOCUMENT_CAPTURE_PREFIX, ".jpg", directory)
 
 private const val DOCUMENT_CAPTURE_PREFIX = "guest-doc-"
 
@@ -118,14 +120,17 @@ const val MAX_GUEST_DOCUMENTS = 6
  * everything downstream already reads files. Returns null if the picked item
  * cannot be read, which is a bad pick rather than a crash.
  */
-fun Context.copyIntoDocumentCache(uri: Uri): File? = try {
-    val destination = newDocumentCaptureFile()
-    contentResolver.openInputStream(uri)?.use { input ->
-        destination.outputStream().use { output -> input.copyTo(output) }
+fun Context.copyIntoDocumentCache(uri: Uri): File? {
+    val destination = try { newDocumentCaptureFile() } catch (_: Exception) { return null }
+    return try {
+        contentResolver.openInputStream(uri)?.use { input ->
+            destination.outputStream().use { output -> input.copyTo(output) }
+        }
+        destination.takeIf { it.length() > 0 } ?: run { destination.delete(); null }
+    } catch (_: Exception) {
+        destination.delete()
+        null
     }
-    destination.takeIf { it.length() > 0 } ?: run { destination.delete(); null }
-} catch (_: Exception) {
-    null
 }
 
 /**

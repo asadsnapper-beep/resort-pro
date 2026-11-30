@@ -10,7 +10,15 @@ enum class HousekeepingFilter(val status: String?) {
     SKIPPED("SKIPPED"),
 }
 
+data class HousekeepingSummary(val pending: Int, val inProgress: Int, val completed: Int)
+
 object HousekeepingPolicy {
+    fun summary(tasks: List<HousekeepingTaskDto>): HousekeepingSummary = HousekeepingSummary(
+        pending = tasks.count { it.status == "PENDING" },
+        inProgress = tasks.count { it.status == "IN_PROGRESS" },
+        completed = tasks.count { it.status == "COMPLETED" },
+    )
+
     fun allowedNextStatuses(currentStatus: String): List<String> = when (currentStatus) {
         "PENDING" -> listOf("IN_PROGRESS", "SKIPPED")
         "IN_PROGRESS" -> listOf("COMPLETED", "SKIPPED")

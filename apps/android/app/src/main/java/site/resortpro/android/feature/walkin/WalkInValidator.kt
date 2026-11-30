@@ -49,7 +49,7 @@ object WalkInValidator {
             },
             advanceError = when {
                 paymentMethod == "LATER" && advanceText.isNotBlank() -> "Advance is not used for Pay later."
-                advanceText.isNotBlank() && advance == null -> "Enter a valid amount."
+                advanceText.isNotBlank() && (advance == null || !advance.isFinite()) -> "Enter a valid amount."
                 advance != null && advance < 0 -> "Advance cannot be negative."
                 advance != null && estimatedTotal != null && advance > estimatedTotal ->
                     "Advance cannot exceed the estimated total."

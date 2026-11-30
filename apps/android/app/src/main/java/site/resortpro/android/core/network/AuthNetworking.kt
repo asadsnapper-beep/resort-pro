@@ -36,6 +36,8 @@ class SessionAuthenticator(
 ) : Authenticator {
     override fun authenticate(route: Route?, response: Response): Request? {
         val failedHeader = response.request.header("Authorization") ?: return null
+        // A single endpoint can reject an otherwise valid session; only a
+        // missing or explicitly rejected refresh credential ends the session.
         if (responseCount(response) >= 2) return null
 
         val failedToken = failedHeader.removePrefix("Bearer ")
@@ -74,7 +76,10 @@ class RefreshCoordinator(
         if (currentToken != null && failedToken != null && currentToken != failedToken) {
             return currentToken
         }
-        if (!cookieJar.hasRefreshCookie(baseUrl)) return null
+        if (!cookieJar.hasRefreshCookie(baseUrl)) {
+            if (failedToken != null) invalidateIfCurrent(failedToken)
+            return null
+        }
 
         val refreshUrl = baseUrl.resolve("api/auth/refresh") ?: return null
         val request = Request.Builder()
@@ -85,7 +90,7 @@ class RefreshCoordinator(
         return runCatching {
             client.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) {
-                    if (response.code in setOf(400, 401, 403)) clearSession()
+                    if (response.code in setOf(400, 401, 403)) invalidateSession()
                     return null
                 }
                 val body = response.body.string()
@@ -97,6 +102,17 @@ class RefreshCoordinator(
         }
     }
 
+    @Synchronized
+    fun invalidateIfCurrent(token: String) {
+        if (sessionStore.accessToken() == token) invalidateSession()
+    }
+
+    private fun invalidateSession() {
+        sessionStore.invalidate()
+        cookieJar.clear()
+    }
+
+    @Synchronized
     fun clearSession() {
         sessionStore.clear()
         cookieJar.clear()

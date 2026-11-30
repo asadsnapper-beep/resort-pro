@@ -59,8 +59,9 @@ fun LoginScreen(
                         stringResource(R.string.login_verify_body),
                     )
                     state.errorMessage != null -> NoticeCard(stringResource(R.string.login_failed), state.errorMessage, true)
+                    state.sessionExpired -> NoticeCard(stringResource(R.string.session_expired_title), stringResource(R.string.session_expired_body))
                 }
-                if (state.verificationRequired || state.errorMessage != null) Spacer(Modifier.height(16.dp))
+                if (state.verificationRequired || state.errorMessage != null || state.sessionExpired) Spacer(Modifier.height(16.dp))
 
                 LoginField(
                     value = state.slug,

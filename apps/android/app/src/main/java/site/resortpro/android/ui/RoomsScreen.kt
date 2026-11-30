@@ -23,6 +23,12 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.res.pluralStringResource
+import site.resortpro.android.R
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
@@ -31,7 +37,6 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import java.text.NumberFormat
-import java.util.Locale
 import java.text.DateFormat
 import java.util.Date
 import site.resortpro.android.core.network.RoomDto
@@ -45,11 +50,14 @@ fun RoomsScreen(
     session: AuthenticatedSession,
     onBack: () -> Unit,
     onLogout: () -> Unit,
+    onOpenRoom: ((String) -> Unit)? = null,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val roomError = state.errorMessage
     val availabilityError = state.availabilityError
     val availableRooms = state.availableRooms
+    var query by rememberSaveable { mutableStateOf("") }
+    val visibleRooms = state.rooms.filter { it.number.contains(query.trim(), ignoreCase = true) || it.name.contains(query.trim(), ignoreCase = true) || it.type.contains(query.trim(), ignoreCase = true) }
     val tenantId = session.user.tenantId ?: session.tenant?.id ?: return
     LaunchedEffect(tenantId) { viewModel.loadRooms(tenantId) }
 
@@ -69,11 +77,11 @@ fun RoomsScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    TextButton(onClick = onBack) { Text("Back") }
-                    TextButton(onClick = onLogout) { Text("Sign out") }
+                    TextButton(onClick = onBack) { Text(stringResource(R.string.rooms_back)) }
+                    TextButton(onClick = onLogout) { Text(stringResource(R.string.action_sign_out)) }
                 }
                 Text(
-                    text = "Rooms & availability",
+                    text = stringResource(R.string.rooms_title),
                     style = MaterialTheme.typography.headlineMedium,
                     fontWeight = FontWeight.Bold,
                 )
@@ -99,30 +107,35 @@ fun RoomsScreen(
                     FilterChip(
                         selected = state.mode == RoomsMode.ALL,
                         onClick = { viewModel.selectMode(RoomsMode.ALL) },
-                        label = { Text("All rooms") },
+                        label = { Text(stringResource(R.string.rooms_all)) },
                     )
                     FilterChip(
                         selected = state.mode == RoomsMode.AVAILABILITY,
                         onClick = { viewModel.selectMode(RoomsMode.AVAILABILITY) },
-                        label = { Text("Availability") },
+                        label = { Text(stringResource(R.string.rooms_availability)) },
                     )
                 }
             }
 
             if (state.mode == RoomsMode.ALL) {
+                item {
+                    OutlinedTextField(value = query, onValueChange = { query = it },
+                        modifier = Modifier.fillMaxWidth(), singleLine = true,
+                        label = { Text(stringResource(R.string.rooms_search)) })
+                }
                 when {
-                    state.isLoading -> item { RoomsLoadingCard("Loading rooms…") }
+                    state.isLoading -> item { RoomsLoadingCard(stringResource(R.string.rooms_loading)) }
                     roomError != null -> item {
                         RoomsErrorCard(roomError)
-                        TextButton(onClick = { viewModel.loadRooms(tenantId, force = true) }) { Text("Try again") }
+                        TextButton(onClick = { viewModel.loadRooms(tenantId, force = true) }) { Text(stringResource(R.string.action_try_again)) }
                     }
                     state.rooms.isEmpty() -> item {
-                        RoomsMessageCard("No rooms", "No active rooms were returned for this resort.")
+                        RoomsMessageCard(stringResource(R.string.rooms_empty_title), stringResource(R.string.rooms_empty_body))
                     }
                     else -> {
                         item {
                             Text(
-                                "${state.rooms.size} active rooms",
+                                pluralStringResource(R.plurals.rooms_shown_count, visibleRooms.size, visibleRooms.size),
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.SemiBold,
                             )
@@ -135,7 +148,8 @@ fun RoomsScreen(
                                 )
                             }
                         }
-                        items(state.rooms, key = RoomDto::id) { room -> RoomCard(room) }
+                        if (visibleRooms.isEmpty()) item { RoomsMessageCard(stringResource(R.string.rooms_no_matches), stringResource(R.string.rooms_no_matches_help)) }
+                        items(visibleRooms, key = RoomDto::id) { room -> RoomCard(room, availabilityResult = false, onOpenRoom = onOpenRoom) }
                     }
                 }
             } else {
@@ -156,7 +170,7 @@ fun RoomsScreen(
                     availableRooms != null -> {
                         item {
                             Text(
-                                "${availableRooms.size} rooms available",
+                                pluralStringResource(R.plurals.rooms_available_count, availableRooms.size, availableRooms.size),
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.SemiBold,
                             )
@@ -169,7 +183,7 @@ fun RoomsScreen(
                                 )
                             }
                         } else {
-                            items(availableRooms, key = RoomDto::id) { room -> RoomCard(room) }
+                            items(availableRooms, key = RoomDto::id) { room -> RoomCard(room, availabilityResult = true, onOpenRoom = onOpenRoom) }
                         }
                     }
                 }
@@ -198,9 +212,9 @@ private fun AvailabilityForm(
             modifier = Modifier.padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text("Check a stay", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            Text(stringResource(R.string.rooms_check_stay), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
             Text(
-                "Dates use YYYY-MM-DD. Booking conflicts are checked live by ResortPro.",
+                stringResource(R.string.rooms_date_help),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -208,7 +222,7 @@ private fun AvailabilityForm(
                 value = checkIn,
                 onValueChange = onCheckInChange,
                 modifier = Modifier.fillMaxWidth(),
-                label = { Text("Check-in") },
+                label = { Text(stringResource(R.string.rooms_check_in)) },
                 supportingText = checkInError?.let { { Text(it) } },
                 isError = checkInError != null,
                 enabled = !isLoading,
@@ -219,7 +233,7 @@ private fun AvailabilityForm(
                 value = checkOut,
                 onValueChange = onCheckOutChange,
                 modifier = Modifier.fillMaxWidth(),
-                label = { Text("Check-out") },
+                label = { Text(stringResource(R.string.rooms_check_out)) },
                 supportingText = checkOutError?.let { { Text(it) } },
                 isError = checkOutError != null,
                 enabled = !isLoading,
@@ -232,15 +246,15 @@ private fun AvailabilityForm(
                 enabled = !isLoading,
             ) {
                 if (isLoading) CircularProgressIndicator(modifier = Modifier.height(22.dp), strokeWidth = 2.dp)
-                else Text("Check availability")
+                else Text(stringResource(R.string.rooms_check_action))
             }
         }
     }
 }
 
 @Composable
-private fun RoomCard(room: RoomDto) {
-    Card(modifier = Modifier.fillMaxWidth()) {
+private fun RoomCard(room: RoomDto, availabilityResult: Boolean, onOpenRoom: ((String) -> Unit)?) {
+    Card(onClick = { onOpenRoom?.invoke(room.id) }, enabled = onOpenRoom != null && room.id.isNotBlank(), modifier = Modifier.fillMaxWidth()) {
         Column(
             modifier = Modifier.padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -251,13 +265,15 @@ private fun RoomCard(room: RoomDto) {
                 verticalAlignment = Alignment.Top,
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("Room ${room.number}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Text(stringResource(R.string.rooms_room_number, room.number), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                     Text(room.name, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                Text(room.status.toDisplayLabel(), color = statusColor(room.status), fontWeight = FontWeight.SemiBold)
+                Text(if (availabilityResult) stringResource(R.string.rooms_dates_available) else room.status.toDisplayLabel(), color = if (availabilityResult) MaterialTheme.colorScheme.primary else statusColor(room.status), fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.labelLarge)
             }
             Text("${room.type.toDisplayLabel()} · Up to ${room.maxOccupancy} guests${room.floor?.let { " · Floor $it" } ?: ""}")
-            Text("${formatRoomPrice(room.basePrice)} / night", style = MaterialTheme.typography.titleMedium)
+            Text(stringResource(R.string.rooms_base_price, formatRoomPrice(room.basePrice)), style = MaterialTheme.typography.titleMedium)
+            if (onOpenRoom != null && room.id.isNotBlank()) Text(stringResource(R.string.room_details_open),
+                style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
         }
     }
 }
@@ -278,7 +294,7 @@ private fun RoomsLoadingCard(message: String) {
 
 @Composable
 private fun RoomsErrorCard(message: String) {
-    RoomsMessageCard("Something went wrong", message, isError = true)
+    RoomsMessageCard(stringResource(R.string.rooms_error), message, isError = true)
 }
 
 @Composable
@@ -307,7 +323,7 @@ private fun String.toDisplayLabel(): String = lowercase()
     .replaceFirstChar { it.titlecase() }
 
 private fun formatRoomPrice(value: Double): String {
-    val formatter = NumberFormat.getNumberInstance(Locale.forLanguageTag("en-BD"))
-    formatter.maximumFractionDigits = 0
-    return "৳${formatter.format(value)}"
+    val formatter = NumberFormat.getNumberInstance()
+    formatter.maximumFractionDigits = 2
+    return formatter.format(value)
 }

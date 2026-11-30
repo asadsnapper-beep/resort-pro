@@ -17,24 +17,29 @@ android {
         versionName = "0.1.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        manifestPlaceholders["appLabel"] = "@string/app_name"
         vectorDrawables.useSupportLibrary = true
     }
 
     buildTypes {
         debug {
-            applicationIdSuffix = ".debug"
+            val offlineUiPreview = (project.findProperty("offlineUiPreview") as String?) == "true"
+            applicationIdSuffix = if (offlineUiPreview) ".uipreview" else ".preview"
+            if (offlineUiPreview) manifestPlaceholders["appLabel"] = "ResortPro Offline Preview"
+            buildConfigField("boolean", "OFFLINE_UI_PREVIEW", offlineUiPreview.toString())
             versionNameSuffix = "-debug"
             // 10.0.2.2 is the emulator's alias for the host machine, and means
             // nothing on a real phone — so the debug build could only ever talk
             // to an API when run in an emulator. Override it to test a physical
             // device against staging or a machine on the LAN:
             //   ./gradlew assembleDebug -PapiBaseUrl=https://resortpro-api.webcoronet.com/
-            val apiBaseUrl = (project.findProperty("apiBaseUrl") as String?)
-                ?: "http://10.0.2.2:4000/"
+            val apiBaseUrl = if (offlineUiPreview) "https://offline-preview.invalid/" else
+                (project.findProperty("apiBaseUrl") as String?) ?: "http://10.0.2.2:4000/"
             buildConfigField("String", "API_BASE_URL", "\"$apiBaseUrl\"")
         }
 
         release {
+            buildConfigField("boolean", "OFFLINE_UI_PREVIEW", "false")
             isMinifyEnabled = true
             isShrinkResources = true
             buildConfigField("String", "API_BASE_URL", "\"https://api.resortpro.site/\"")

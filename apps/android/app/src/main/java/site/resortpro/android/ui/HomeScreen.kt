@@ -32,7 +32,10 @@ import site.resortpro.android.R
 import site.resortpro.android.core.network.DashboardStats
 import site.resortpro.android.feature.auth.AuthUiState
 import site.resortpro.android.feature.auth.AuthenticatedSession
+import site.resortpro.android.feature.auth.HomeKind
 import site.resortpro.android.feature.auth.HomeContent
+import site.resortpro.android.feature.auth.RolePolicy
+import site.resortpro.android.feature.frontdesk.FrontDeskState
 import site.resortpro.android.ui.components.NoticeCard
 
 @Composable
@@ -43,10 +46,29 @@ fun HomeScreen(
     onOpenRooms: (() -> Unit)?,
     onOpenHousekeeping: (() -> Unit)?,
     onOpenWalkIn: (() -> Unit)?,
+    onOpenFrontDesk: (() -> Unit)? = null,
     onLogout: () -> Unit,
     onEnableAppLock: () -> Unit,
     onDeclineAppLock: () -> Unit,
+    frontDeskState: FrontDeskState? = null,
+    onRetryFrontDesk: () -> Unit = {},
+    onOpenDepartures: (() -> Unit)? = null,
+    onOpenGuests: (() -> Unit)? = null,
+    onOpenAnalytics: (() -> Unit)? = null,
 ) {
+    if (RolePolicy.homeKind(session.user.role) == HomeKind.SHAREHOLDER) {
+        ShareholderDashboard(state, session, onRetry, onLogout, onEnableAppLock, onDeclineAppLock)
+        return
+    }
+    if (frontDeskState != null && RolePolicy.canViewFrontDesk(session.user.role)) {
+        TodayDashboard(state, session, frontDeskState, onRetryFrontDesk, onRetry, onOpenFrontDesk,
+            onOpenDepartures, onOpenRooms, onOpenGuests, onOpenHousekeeping, onOpenWalkIn, onOpenAnalytics, onLogout,
+            onEnableAppLock, onDeclineAppLock)
+        return
+    }
+    val frontDeskLabel = stringResource(R.string.fd_title)
+    val guestsLabel = stringResource(R.string.guest_search_title)
+    val analyticsLabel = stringResource(R.string.preview_analytics_title)
     Scaffold(modifier = Modifier.statusBarsPadding()) { padding ->
         LazyColumn(
             modifier = Modifier.fillMaxSize().padding(padding).padding(horizontal = 20.dp),
@@ -102,7 +124,10 @@ fun HomeScreen(
                     }
                 }
             }
+            navigationButton(frontDeskLabel, onOpenFrontDesk)
             navigationButton("Rooms & availability", onOpenRooms)
+            navigationButton(guestsLabel, onOpenGuests)
+            navigationButton(analyticsLabel, onOpenAnalytics.takeIf { RolePolicy.canViewAnalytics(session.user.role) })
             navigationButton("Housekeeping", onOpenHousekeeping)
             navigationButton("New walk-in", onOpenWalkIn)
 

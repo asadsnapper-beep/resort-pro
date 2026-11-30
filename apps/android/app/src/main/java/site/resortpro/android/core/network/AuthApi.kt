@@ -1,5 +1,6 @@
 package site.resortpro.android.core.network
 
+import site.resortpro.android.feature.frontdesk.FrontDeskToday
 import kotlinx.serialization.json.JsonElement
 import okhttp3.MultipartBody
 import okhttp3.RequestBody
@@ -14,6 +15,9 @@ import retrofit2.http.Path
 import retrofit2.http.Query
 
 interface AuthApi {
+    @GET("api/front-desk/today")
+    suspend fun frontDeskToday(): Response<ApiEnvelope<FrontDeskToday>>
+
     @POST("api/auth/login")
     suspend fun login(@Body request: LoginRequest): Response<ApiEnvelope<LoginData>>
 
@@ -34,6 +38,18 @@ interface AuthApi {
         @Query("page") page: Int = 1,
         @Query("limit") limit: Int = 100,
     ): Response<PaginatedRoomEnvelope>
+
+    @POST("api/mobile/guests/search")
+    suspend fun searchGuests(@Body request: GuestSearchRequest): Response<GuestSearchEnvelope>
+
+    @GET("api/mobile/guests/{id}")
+    suspend fun guestDetails(@Path("id") guestId: String): Response<ApiEnvelope<GuestDetailsDto>>
+
+    @GET("api/mobile/bookings/{id}")
+    suspend fun bookingDetails(@Path("id") bookingId: String): Response<ApiEnvelope<BookingDetailsDto>>
+
+    @GET("api/bookings/{id}/bill")
+    suspend fun bookingBill(@Path("id") bookingId: String): Response<ApiEnvelope<BookingBillDto>>
 
     @GET("api/rooms/availability")
     suspend fun roomAvailability(

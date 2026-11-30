@@ -1,5 +1,6 @@
 package site.resortpro.android.ui
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -12,6 +13,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -21,6 +23,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import android.graphics.BitmapFactory
@@ -50,6 +53,9 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import site.resortpro.android.R
+import site.resortpro.android.BuildConfig
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -101,9 +107,9 @@ fun WalkInScreen(
                     TextButton(onClick = onBack, enabled = !state.isSubmitting) { Text("Back") }
                     TextButton(onClick = onLogout, enabled = !state.isSubmitting) { Text("Sign out") }
                 }
-                Text("New walk-in", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+                Text(stringResource(R.string.walk_title), style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
                 Text(
-                    "Creates the booking and checks the guest in immediately.",
+                    stringResource(R.string.walk_description),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
@@ -119,7 +125,7 @@ fun WalkInScreen(
             }
 
             item {
-                WalkInSection(title = "Stay dates") {
+                WalkInSection(title = stringResource(R.string.walk_stay)) {
                     OutlinedTextField(
                         value = state.checkIn,
                         onValueChange = viewModel::updateCheckIn,
@@ -161,7 +167,7 @@ fun WalkInScreen(
             } else if (state.availableRooms.isNotEmpty()) {
                 item {
                     Text(
-                        "Select a room",
+                        stringResource(R.string.walk_select_room),
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold,
                     )
@@ -177,7 +183,7 @@ fun WalkInScreen(
             }
 
             item {
-                WalkInSection(title = "Guest") {
+                WalkInSection(title = stringResource(R.string.walk_guest)) {
                     OutlinedTextField(
                         value = state.guestName,
                         onValueChange = viewModel::updateGuestName,
@@ -222,6 +228,7 @@ fun WalkInScreen(
                         enabled = !state.isSubmitting,
                         minLines = 2,
                     )
+                    if (BuildConfig.OFFLINE_UI_PREVIEW) PreviewGuestPortrait(enabled = !state.isSubmitting)
                     GuestDocumentCapture(
                         documents = state.documents,
                         documentType = state.documentType,
@@ -234,7 +241,7 @@ fun WalkInScreen(
             }
 
             item {
-                WalkInSection(title = "Payment") {
+                WalkInSection(title = stringResource(R.string.walk_payment)) {
                     Row(
                         modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -267,8 +274,13 @@ fun WalkInScreen(
             item { WalkInQuoteCard(state) }
 
             item {
+                if (BuildConfig.OFFLINE_UI_PREVIEW) {
+                    Text(stringResource(R.string.preview_checkin_disabled),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
                 WalkInSubmissionControls(
-                    canSubmit = state.quote != null,
+                    canSubmit = state.quote != null && !BuildConfig.OFFLINE_UI_PREVIEW,
                     isSubmitting = state.isSubmitting,
                     submissionUncertain = state.submissionUncertain,
                     onSubmit = viewModel::submit,
@@ -328,6 +340,8 @@ private fun WalkInRoomCard(room: RoomDto, selected: Boolean, enabled: Boolean, o
         modifier = Modifier
             .fillMaxWidth()
             .clickable(enabled = enabled, onClick = onClick),
+        colors = CardDefaults.cardColors(containerColor = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface),
+        border = if (selected) BorderStroke(1.dp, MaterialTheme.colorScheme.primary) else null,
     ) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(16.dp),
@@ -403,7 +417,7 @@ private fun WalkInQuoteCard(state: WalkInUiState) {
 }
 
 @Composable
-private fun WalkInSuccessScreen(
+internal fun WalkInSuccessScreen(
     state: WalkInUiState,
     onAnother: () -> Unit,
     onRetryDocuments: () -> Unit,
@@ -468,10 +482,13 @@ private fun WalkInSuccessScreen(
                     }
                 }
             }
-            Button(onClick = onAnother, modifier = Modifier.fillMaxWidth().height(50.dp)) {
+            if (state.isUploadingDocuments) {
+                Text(stringResource(R.string.walkin_upload_in_progress), style = MaterialTheme.typography.bodySmall)
+            }
+            Button(onClick = onAnother, enabled = !state.isUploadingDocuments, modifier = Modifier.fillMaxWidth().height(50.dp)) {
                 Text("Create another walk-in")
             }
-            TextButton(onClick = onDone) { Text("Back to dashboard") }
+            TextButton(onClick = onDone, enabled = !state.isUploadingDocuments) { Text("Back to dashboard") }
         }
     }
 }
@@ -534,6 +551,10 @@ private fun GuestDocumentCapture(
 ) {
     val context = LocalContext.current
     var pendingFile by rememberSaveable { mutableStateOf<String?>(null) }
+    var captureError by remember { mutableStateOf<String?>(null) }
+    val cameraError = stringResource(R.string.walk_camera_error)
+    val pickerError = stringResource(R.string.walk_picker_error)
+    val limitMessage = stringResource(R.string.walk_photo_limit)
 
     val takePicture = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { saved ->
         val path = pendingFile
@@ -553,14 +574,17 @@ private fun GuestDocumentCapture(
         // Copied into our own cache rather than held as a foreign content URI:
         // the permission granted over that URI is temporary, and everything
         // downstream already reads files.
-        uris.forEach { uri ->
-            context.copyIntoDocumentCache(uri)?.let { file -> onCaptured(file.absolutePath) }
+        val remaining = (MAX_GUEST_DOCUMENTS - documents.size).coerceAtLeast(0)
+        captureError = if (uris.size > remaining) limitMessage else null
+        uris.take(remaining).forEach { uri ->
+            val file = context.copyIntoDocumentCache(uri)
+            if (file == null) captureError = pickerError else onCaptured(file.absolutePath)
         }
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(
-            "Guest documents (optional)",
+            stringResource(R.string.walk_documents),
             style = MaterialTheme.typography.labelLarge,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -601,16 +625,24 @@ private fun GuestDocumentCapture(
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(
                 onClick = {
-                    val file = context.newDocumentCaptureFile()
-                    pendingFile = file.absolutePath
-                    takePicture.launch(
-                        FileProvider.getUriForFile(context, "${context.packageName}.documents", file),
-                    )
+                    captureError = null
+                    var file: File? = null
+                    try {
+                        file = context.newDocumentCaptureFile()
+                        pendingFile = file.absolutePath
+                        takePicture.launch(
+                            FileProvider.getUriForFile(context, "${context.packageName}.documents", file),
+                        )
+                    } catch (_: Exception) {
+                        file?.delete()
+                        pendingFile = null
+                        captureError = cameraError
+                    }
                 },
                 enabled = enabled && !atLimit,
                 modifier = Modifier.weight(1f).height(56.dp),
             ) {
-                Text("Camera")
+                Text(stringResource(R.string.walk_camera))
             }
             OutlinedButton(
                 onClick = {
@@ -621,12 +653,14 @@ private fun GuestDocumentCapture(
                 enabled = enabled && !atLimit,
                 modifier = Modifier.weight(1f).height(56.dp),
             ) {
-                Text("Gallery")
+                Text(stringResource(R.string.walk_gallery))
             }
         }
+        captureError?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+        Text(stringResource(if (BuildConfig.OFFLINE_UI_PREVIEW) R.string.preview_document_privacy else R.string.walk_document_privacy), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         if (atLimit) {
             Text(
-                "That is as many as one check-in needs. Remove one to add another.",
+                stringResource(R.string.walk_photo_limit),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -666,8 +700,9 @@ private fun CapturedDocumentThumbnail(
         // A plain tappable label, not a TextButton: the button's own padding
         // made each photo twice as tall as the picture in it.
         Text(
-            "Remove",
+            stringResource(R.string.walk_remove),
             modifier = Modifier
+                .heightIn(min = 44.dp)
                 .clickable(enabled = enabled) { onRemove() }
                 .padding(vertical = 4.dp),
             style = MaterialTheme.typography.labelSmall,
@@ -685,7 +720,7 @@ private fun documentTypeLabel(type: String): String = when (type) {
 }
 
 /** A small preview of the captured file, sampled down so it costs nothing. */
-private fun decodeThumbnail(path: String): ImageBitmap? {
+internal fun decodeThumbnail(path: String): ImageBitmap? {
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     BitmapFactory.decodeFile(path, bounds)
     if (bounds.outWidth <= 0) return null

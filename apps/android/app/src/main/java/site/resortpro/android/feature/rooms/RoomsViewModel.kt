@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Locale
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -19,6 +20,7 @@ data class RoomsUiState(
     val mode: RoomsMode = RoomsMode.ALL,
     val rooms: List<RoomDto> = emptyList(),
     val availableRooms: List<RoomDto>? = null,
+    val availabilityCheckedAt: Long? = null,
     val checkIn: String = defaultDate(daysFromToday = 1),
     val checkOut: String = defaultDate(daysFromToday = 2),
     val validation: AvailabilityValidation = AvailabilityValidation(),
@@ -31,11 +33,19 @@ data class RoomsUiState(
     val truncated: Boolean = false,
 )
 
+/** Invalidates responses when dates change or a newer search starts. */
+internal class AvailabilityRequestVersion {
+    private var version = 0
+    fun next(): Int = ++version
+    fun isCurrent(request: Int): Boolean = request == version
+}
+
 class RoomsViewModel(
     private val repository: RoomsRepository,
 ) : ViewModel() {
     private val mutableState = MutableStateFlow(RoomsUiState())
     val state: StateFlow<RoomsUiState> = mutableState.asStateFlow()
+    private val availabilityVersion = AvailabilityRequestVersion()
 
     fun loadRooms(tenantId: String, force: Boolean = false) {
         if (mutableState.value.isLoading || (!force && mutableState.value.rooms.isNotEmpty())) return
@@ -66,9 +76,13 @@ class RoomsViewModel(
     }
 
     fun updateCheckIn(value: String) {
+        availabilityVersion.next()
         mutableState.update {
             it.copy(
                 checkIn = value.take(10),
+                availableRooms = null,
+                availabilityCheckedAt = null,
+                isAvailabilityLoading = false,
                 validation = it.validation.copy(checkInError = null),
                 availabilityError = null,
             )
@@ -76,9 +90,13 @@ class RoomsViewModel(
     }
 
     fun updateCheckOut(value: String) {
+        availabilityVersion.next()
         mutableState.update {
             it.copy(
                 checkOut = value.take(10),
+                availableRooms = null,
+                availabilityCheckedAt = null,
+                isAvailabilityLoading = false,
                 validation = it.validation.copy(checkOutError = null),
                 availabilityError = null,
             )
@@ -87,15 +105,19 @@ class RoomsViewModel(
 
     fun checkAvailability() {
         val current = mutableState.value
+        if (current.isAvailabilityLoading) return
         val validation = AvailabilityValidator.validate(current.checkIn, current.checkOut)
         if (!validation.isValid) {
             mutableState.update { it.copy(validation = validation) }
             return
         }
 
+        val version = availabilityVersion.next()
         viewModelScope.launch {
             mutableState.update {
                 it.copy(
+                    availableRooms = null,
+                    availabilityCheckedAt = null,
                     isAvailabilityLoading = true,
                     availabilityError = null,
                     validation = validation,
@@ -103,11 +125,14 @@ class RoomsViewModel(
             }
             runCatching { repository.checkAvailability(current.checkIn, current.checkOut) }
                 .onSuccess { rooms ->
+                    if (!availabilityVersion.isCurrent(version)) return@onSuccess
                     mutableState.update {
-                        it.copy(isAvailabilityLoading = false, availableRooms = rooms)
+                        it.copy(isAvailabilityLoading = false, availableRooms = rooms, availabilityCheckedAt = System.currentTimeMillis())
                     }
                 }
                 .onFailure { error ->
+                    if (error is CancellationException) throw error
+                    if (!availabilityVersion.isCurrent(version)) return@onFailure
                     mutableState.update {
                         it.copy(
                             isAvailabilityLoading = false,

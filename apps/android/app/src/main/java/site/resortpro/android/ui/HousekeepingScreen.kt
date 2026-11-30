@@ -8,12 +8,14 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
@@ -28,12 +30,15 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import java.text.DateFormat
 import java.util.Date
 import site.resortpro.android.R
+import site.resortpro.android.BuildConfig
+import site.resortpro.android.ui.theme.ResortSpacing
 import site.resortpro.android.core.network.HousekeepingTaskDto
 import site.resortpro.android.feature.auth.AuthenticatedSession
 import site.resortpro.android.feature.housekeeping.HousekeepingFilter
@@ -75,7 +80,7 @@ fun HousekeepingScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     if (onBack != null) TextButton(onClick = onBack) { Text(stringResource(R.string.action_back)) }
-                    TextButton(onClick = onLogout) { Text(stringResource(R.string.action_sign_out)) }
+                    if (!BuildConfig.OFFLINE_UI_PREVIEW) TextButton(onClick = onLogout) { Text(stringResource(R.string.action_sign_out)) }
                 }
                 Text(
                     stringResource(R.string.hk_title),
@@ -97,6 +102,19 @@ fun HousekeepingScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
+            }
+
+            if (!state.isLoading && loadError == null && state.syncedAt != null) item {
+                HousekeepingSummaryRow(
+                    tasks = state.tasks,
+                    selected = state.filter,
+                    onSelect = viewModel::selectFilter,
+                )
+            }
+            if (BuildConfig.OFFLINE_UI_PREVIEW) item {
+                Text(stringResource(R.string.hk_preview_read_only),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
 
             item {
@@ -151,7 +169,7 @@ fun HousekeepingScreen(
                             if (state.isStaffView) {
                                 if (remaining == 0) stringResource(R.string.hk_all_done) else stringResource(R.string.hk_left, remaining)
                             } else {
-                                stringResource(R.string.hk_task_count, state.visibleTasks.size)
+                                pluralStringResource(R.plurals.hk_task_count_plural, state.visibleTasks.size, state.visibleTasks.size)
                             },
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.SemiBold,
@@ -163,6 +181,7 @@ fun HousekeepingScreen(
                             isUpdating = task.id in state.updatingTaskIds,
                             isQueued = task.id in state.queuedTaskIds,
                             isStaffView = state.isStaffView,
+                            allowUpdates = !BuildConfig.OFFLINE_UI_PREVIEW,
                             onUpdateStatus = { status -> viewModel.updateStatus(task.id, status) },
                         )
                     }
@@ -174,11 +193,47 @@ fun HousekeepingScreen(
 }
 
 @Composable
+private fun HousekeepingSummaryRow(
+    tasks: List<HousekeepingTaskDto>,
+    selected: HousekeepingFilter,
+    onSelect: (HousekeepingFilter) -> Unit,
+) {
+    val summary = HousekeepingPolicy.summary(tasks)
+    Column(verticalArrangement = Arrangement.spacedBy(ResortSpacing.Space8)) {
+        Text(stringResource(R.string.hk_summary_title), style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(ResortSpacing.Space8)) {
+            listOf(
+                HousekeepingFilter.PENDING to summary.pending,
+                HousekeepingFilter.IN_PROGRESS to summary.inProgress,
+                HousekeepingFilter.COMPLETED to summary.completed,
+            ).forEach { (filter, count) ->
+                Card(
+                    onClick = { onSelect(filter) },
+                    modifier = Modifier.weight(1f),
+                    colors = CardDefaults.cardColors(
+                        containerColor = if (selected == filter) MaterialTheme.colorScheme.primaryContainer
+                        else MaterialTheme.colorScheme.surface,
+                    ),
+                ) {
+                    Column(Modifier.padding(ResortSpacing.Space12),
+                        verticalArrangement = Arrangement.spacedBy(ResortSpacing.Space4)) {
+                        Text(count.toString(), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                        Text(filter.label(), style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun HousekeepingTaskCard(
     task: HousekeepingTaskDto,
     isUpdating: Boolean,
     isQueued: Boolean,
     isStaffView: Boolean,
+    allowUpdates: Boolean,
     onUpdateStatus: (String) -> Unit,
 ) {
     Card(modifier = Modifier.fillMaxWidth()) {
@@ -267,12 +322,14 @@ private fun HousekeepingTaskCard(
                             if (index == 0) {
                                 Button(
                                     onClick = { onUpdateStatus(status) },
-                                    modifier = Modifier.weight(1f).height(56.dp),
+                                    enabled = allowUpdates,
+                                    modifier = Modifier.weight(1f).heightIn(min = 56.dp),
                                 ) { Text(status.actionLabel()) }
                             } else {
                                 OutlinedButton(
                                     onClick = { onUpdateStatus(status) },
-                                    modifier = Modifier.weight(1f).height(56.dp),
+                                    enabled = allowUpdates,
+                                    modifier = Modifier.weight(1f).heightIn(min = 56.dp),
                                 ) { Text(status.actionLabel()) }
                             }
                         }
@@ -280,7 +337,7 @@ private fun HousekeepingTaskCard(
                 } else {
                     Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         actions.forEach { status ->
-                            TextButton(onClick = { onUpdateStatus(status) }) {
+                            TextButton(onClick = { onUpdateStatus(status) }, enabled = allowUpdates) {
                                 Text(status.actionLabel())
                             }
                         }

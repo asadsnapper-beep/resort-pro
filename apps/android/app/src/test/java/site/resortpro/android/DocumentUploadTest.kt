@@ -65,7 +65,7 @@ class DocumentUploadTest {
         assertEquals(1, outcome.failed)
         assertEquals(listOf(docs[0].path), discarded)
         // No Retry offered — there is nothing a retry could fix.
-        assertTrue(outcome.note!!.contains("Take them again"))
+        assertTrue(outcome.note!!.contains("resort's ID procedure"))
     }
 
     @Test
@@ -85,6 +85,19 @@ class DocumentUploadTest {
         assertEquals(1, outcome.failed)
         assertEquals(3, outcome.total)
         assertTrue(outcome.note!!.startsWith("Checked in. 1 of 3"))
+    }
+
+    @Test
+    fun mixedUnreadableAndNetworkFailuresAreNotBothDescribedAsRetryable() {
+        val docs = listOf(doc("bad"), doc("network"))
+        val (outcome, _) = run(docs, mapOf(
+            docs[0].path to DocumentSendResult.UNREADABLE,
+            docs[1].path to DocumentSendResult.FAILED,
+        ))
+
+        assertEquals(listOf(docs[1]), outcome.pending)
+        assertTrue(outcome.note!!.contains("1 photos can be retried"))
+        assertTrue(outcome.note!!.contains("1 could not be read"))
     }
 
     @Test

@@ -6,7 +6,10 @@ import androidx.lifecycle.viewModelScope
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Locale
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
+import site.resortpro.android.feature.rooms.AvailabilityRequestVersion
+import site.resortpro.android.core.media.MAX_GUEST_DOCUMENTS
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
@@ -62,6 +65,8 @@ class WalkInViewModel(
     private val mutableState = MutableStateFlow(WalkInUiState())
     val state: StateFlow<WalkInUiState> = mutableState.asStateFlow()
     private var prepared = false
+    private val availabilityVersion = AvailabilityRequestVersion()
+    private val quoteVersion = AvailabilityRequestVersion()
 
     fun prepare() {
         if (prepared) return
@@ -76,9 +81,13 @@ class WalkInViewModel(
     fun updateGuestPhone(value: String) = mutableState.update { it.copy(guestPhone = value.take(30)) }
 
     fun updateCheckIn(value: String) {
+        availabilityVersion.next()
+        quoteVersion.next()
         mutableState.update {
             it.copy(
                 checkIn = value.take(10),
+                isLoadingRooms = false,
+                isLoadingQuote = false,
                 selectedRoomId = null,
                 availableRooms = emptyList(),
                 hasAvailabilityResult = false,
@@ -90,9 +99,13 @@ class WalkInViewModel(
     }
 
     fun updateCheckOut(value: String) {
+        availabilityVersion.next()
+        quoteVersion.next()
         mutableState.update {
             it.copy(
                 checkOut = value.take(10),
+                isLoadingRooms = false,
+                isLoadingQuote = false,
                 selectedRoomId = null,
                 availableRooms = emptyList(),
                 hasAvailabilityResult = false,
@@ -122,6 +135,11 @@ class WalkInViewModel(
     }
 
     fun addDocument(path: String) {
+        val current = mutableState.value
+        if (current.documents.size >= MAX_GUEST_DOCUMENTS || current.isSubmitting) {
+            File(path).delete()
+            return
+        }
         mutableState.update { it.copy(documents = it.documents + CapturedDocument(path, it.documentType)) }
     }
 
@@ -157,10 +175,13 @@ class WalkInViewModel(
         }
         if (current.isLoadingRooms || current.isSubmitting) return
 
+        val requestVersion = availabilityVersion.next()
+        quoteVersion.next()
         viewModelScope.launch {
             mutableState.update {
                 it.copy(
                     isLoadingRooms = true,
+                    isLoadingQuote = false,
                     errorMessage = null,
                     conflictMessage = null,
                     availableRooms = emptyList(),
@@ -171,6 +192,7 @@ class WalkInViewModel(
             }
             runCatching { repository.availableRooms(current.checkIn, current.checkOut) }
                 .onSuccess { rooms ->
+                    if (!availabilityVersion.isCurrent(requestVersion)) return@onSuccess
                     mutableState.update {
                         it.copy(
                             isLoadingRooms = false,
@@ -181,6 +203,8 @@ class WalkInViewModel(
                     rooms.firstOrNull()?.let { selectRoom(it.id) }
                 }
                 .onFailure { error ->
+                    if (error is CancellationException) throw error
+                    if (!availabilityVersion.isCurrent(requestVersion)) return@onFailure
                     mutableState.update {
                         it.copy(isLoadingRooms = false, errorMessage = error.message ?: "Could not check availability.")
                     }
@@ -191,6 +215,7 @@ class WalkInViewModel(
     fun selectRoom(roomId: String) {
         val current = mutableState.value
         if (current.availableRooms.none { it.id == roomId }) return
+        val requestVersion = quoteVersion.next()
         mutableState.update {
             it.copy(
                 selectedRoomId = roomId,
@@ -203,11 +228,14 @@ class WalkInViewModel(
         viewModelScope.launch {
             runCatching { repository.quote(roomId, current.checkIn, current.checkOut) }
                 .onSuccess { quote ->
+                    if (!quoteVersion.isCurrent(requestVersion)) return@onSuccess
                     mutableState.update {
                         if (it.selectedRoomId == roomId) it.copy(isLoadingQuote = false, quote = quote) else it
                     }
                 }
                 .onFailure { error ->
+                    if (error is CancellationException) throw error
+                    if (!quoteVersion.isCurrent(requestVersion)) return@onFailure
                     mutableState.update {
                         if (it.selectedRoomId == roomId) {
                             it.copy(isLoadingQuote = false, errorMessage = error.message ?: "Could not load the rate quote.")
@@ -251,7 +279,9 @@ class WalkInViewModel(
                     )
                     DocumentSendResult.SENT
                 }
-            } catch (error: Throwable) {
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
                 DocumentSendResult.FAILED
             }
         },
@@ -331,20 +361,22 @@ class WalkInViewModel(
         viewModelScope.launch {
             runCatching { repository.create(request) }
                 .onSuccess { booking ->
-                    // The booking is the thing the guest is standing there
-                    // waiting for; the photograph rides behind it and is never
-                    // allowed to take it back down.
-                    val outcome = attachDocuments(current.documents, booking)
-                    mutableState.update {
-                        it.copy(
-                            isSubmitting = false,
-                            createdBooking = booking,
-                            documents = outcome.pending,
-                            documentNote = outcome.note,
-                        )
+                    // Publish confirmation before any subsequent network call:
+                    // a slow or failed upload must never hide a successful booking.
+                    mutableState.update { it.withConfirmedBooking(booking) }
+                    if (current.documents.isNotEmpty()) {
+                        val outcome = attachDocuments(current.documents, booking)
+                        mutableState.update {
+                            if (it.createdBooking?.id != booking.id) it else it.copy(
+                                isUploadingDocuments = false,
+                                documents = outcome.pending,
+                                documentNote = outcome.note,
+                            )
+                        }
                     }
                 }
                 .onFailure { error ->
+                    if (error is CancellationException) throw error
                     mutableState.update {
                         when {
                             error is ApiException && error.status == 409 -> it.copy(
@@ -373,6 +405,9 @@ class WalkInViewModel(
     }
 
     fun startAnother() {
+        if (mutableState.value.isUploadingDocuments) return
+        availabilityVersion.next()
+        quoteVersion.next()
         discardPendingDocuments()
         mutableState.value = WalkInUiState()
         prepared = false
@@ -404,6 +439,14 @@ class WalkInViewModel(
         }
     }
 }
+
+internal fun WalkInUiState.withConfirmedBooking(booking: WalkInBookingDto): WalkInUiState =
+    copy(
+        isSubmitting = false,
+        createdBooking = booking,
+        isUploadingDocuments = documents.isNotEmpty(),
+        documentNote = null,
+    )
 
 private fun walkInDate(daysFromToday: Int): String {
     val calendar = Calendar.getInstance().apply { add(Calendar.DAY_OF_YEAR, daysFromToday) }

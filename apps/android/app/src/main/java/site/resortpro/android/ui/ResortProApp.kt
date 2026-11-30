@@ -1,11 +1,28 @@
 package site.resortpro.android.ui
 
+import android.net.Uri
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Box
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.ui.text.style.TextAlign
+import site.resortpro.android.BuildConfig
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.key
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.fragment.app.FragmentActivity
@@ -22,6 +39,12 @@ import site.resortpro.android.core.AppContainer
 import site.resortpro.android.feature.auth.AuthViewModel
 import site.resortpro.android.feature.auth.HomeKind
 import site.resortpro.android.feature.auth.RolePolicy
+import site.resortpro.android.feature.frontdesk.FrontDeskViewModel
+import site.resortpro.android.feature.frontdesk.FrontDeskTab
+import site.resortpro.android.feature.guests.GuestsViewModel
+import site.resortpro.android.feature.guests.GuestDetailsViewModel
+import site.resortpro.android.feature.guests.BookingDetailsViewModel
+import site.resortpro.android.feature.guests.BillViewModel
 import site.resortpro.android.feature.housekeeping.HousekeepingViewModel
 import site.resortpro.android.feature.rooms.RoomsViewModel
 import site.resortpro.android.feature.walkin.WalkInViewModel
@@ -29,7 +52,15 @@ import site.resortpro.android.ui.components.LoadingScreen
 
 private object Route {
     const val HOME = "home"
+    const val FRONT_DESK = "front-desk"
     const val ROOMS = "rooms"
+    const val ROOM_DETAILS = "room/{roomId}"
+    const val GUESTS = "guests"
+    const val GUEST_DETAILS = "guest/{guestId}"
+    const val BOOKING_DETAILS = "booking/{bookingId}"
+    const val BILL = "bill/{bookingId}"
+    const val PREVIEW_CHECKOUT = "preview-checkout/{bookingId}"
+    const val PREVIEW_ANALYTICS = "preview-analytics"
     const val HOUSEKEEPING = "housekeeping"
     const val WALK_IN = "walk-in"
 }
@@ -55,8 +86,24 @@ fun ResortProApp(viewModel: AuthViewModel, container: AppContainer, activity: Fr
     }
 
     Surface(modifier = Modifier.fillMaxSize()) {
+        Column {
+            if (BuildConfig.OFFLINE_UI_PREVIEW) Text(
+                text = stringResource(R.string.offline_ui_preview_banner),
+                modifier = Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.primary).statusBarsPadding().padding(vertical = 8.dp),
+                color = MaterialTheme.colorScheme.onPrimary,
+                textAlign = TextAlign.Center,
+                style = MaterialTheme.typography.labelLarge,
+            )
+            if (BuildConfig.OFFLINE_UI_PREVIEW && session != null) {
+                PreviewRoleSelector(session.user.role, viewModel::selectOfflinePreviewRole)
+            }
+            Box(Modifier.weight(1f)) {
         when {
             state.isRestoring -> LoadingScreen("Restoring your secure session…")
+            state.restoreNeedsConnection -> SessionRestoreScreen(
+                onRetry = viewModel::retryRestore,
+                onSignOut = viewModel::logout,
+            )
             state.lockedSession != null -> {
                 // Raised as soon as the locked state appears, so the usual path
                 // is: open app, thumb, in. Keyed on lockPromptPending so that
@@ -89,7 +136,9 @@ fun ResortProApp(viewModel: AuthViewModel, container: AppContainer, activity: Fr
                 onSubmit = viewModel::submitLogin,
             )
             else -> {
+                key(session.user.role) {
                 val navController = rememberNavController()
+                var frontDeskTab by remember(session.user.id) { mutableStateOf(FrontDeskTab.ARRIVALS) }
                 // Housekeeping is not a place staff navigate to — it is their
                 // whole job. Their old home screen existed only to say "Open
                 // Housekeeping to view and update your assigned tasks", which
@@ -98,10 +147,29 @@ fun ResortProApp(viewModel: AuthViewModel, container: AppContainer, activity: Fr
                 val startDestination = if (isFieldStaff) Route.HOUSEKEEPING else Route.HOME
                 NavHost(navController = navController, startDestination = startDestination) {
                     composable(Route.HOME) {
+                        val homeDeskModel: FrontDeskViewModel? = if (RolePolicy.canViewFrontDesk(session.user.role)) {
+                            viewModel(factory = FrontDeskViewModel.Factory(container.frontDeskRepository))
+                        } else null
+                        val homeDeskState = homeDeskModel?.state?.collectAsStateWithLifecycle()?.value
+                        LaunchedEffect(homeDeskModel) { homeDeskModel?.load() }
                         HomeScreen(
                             state = state,
                             session = session,
                             onRetry = viewModel::retryHome,
+                            onOpenFrontDesk = permitted(RolePolicy.canViewFrontDesk(session.user.role)) {
+                                frontDeskTab = FrontDeskTab.ARRIVALS
+                                navController.navigate(Route.FRONT_DESK)
+                            },
+                            onOpenDepartures = permitted(RolePolicy.canViewFrontDesk(session.user.role)) {
+                                frontDeskTab = FrontDeskTab.DEPARTURES
+                                navController.navigate(Route.FRONT_DESK)
+                            },
+                            frontDeskState = homeDeskState,
+                            onRetryFrontDesk = { homeDeskModel?.load() },
+                            onOpenGuests = permitted(RolePolicy.canViewGuests(session.user.role)) { navController.navigate(Route.GUESTS) },
+                            onOpenAnalytics = permitted(BuildConfig.OFFLINE_UI_PREVIEW && RolePolicy.canViewAnalytics(session.user.role)) {
+                                navController.navigate(Route.PREVIEW_ANALYTICS)
+                            },
                             onOpenRooms = permitted(RolePolicy.canViewRooms(session.user.role)) {
                                 navController.navigate(Route.ROOMS)
                             },
@@ -116,6 +184,25 @@ fun ResortProApp(viewModel: AuthViewModel, container: AppContainer, activity: Fr
                             onLogout = viewModel::logout,
                         )
                     }
+                    composable(Route.FRONT_DESK) {
+                        if (!RolePolicy.canViewFrontDesk(session.user.role)) {
+                            navController.popBackStack()
+                            return@composable
+                        }
+                        val screenModel: FrontDeskViewModel = viewModel(
+                            factory = FrontDeskViewModel.Factory(container.frontDeskRepository),
+                        )
+                        LaunchedEffect(screenModel, frontDeskTab) { screenModel.select(frontDeskTab) }
+                        FrontDeskScreen(
+                            viewModel = screenModel,
+                            role = session.user.role,
+                            onBack = navController::navigateUp,
+                            onOpenBooking = if (RolePolicy.canViewGuests(session.user.role)) {
+                                { id -> navController.navigate("booking/${Uri.encode(id)}") }
+                            } else null,
+                            onTabSelected = { frontDeskTab = it },
+                        )
+                    }
                     composable(Route.ROOMS) {
                         if (!RolePolicy.canViewRooms(session.user.role)) {
                             navController.popBackStack()
@@ -124,7 +211,23 @@ fun ResortProApp(viewModel: AuthViewModel, container: AppContainer, activity: Fr
                         val screenModel: RoomsViewModel = viewModel(
                             factory = RoomsViewModel.Factory(container.roomsRepository),
                         )
-                        RoomsScreen(screenModel, session, navController::navigateUp, viewModel::logout)
+                        RoomsScreen(screenModel, session, navController::navigateUp, viewModel::logout) { id ->
+                            navController.navigate("room/${Uri.encode(id)}")
+                        }
+                    }
+                    composable(Route.ROOM_DETAILS) { entry ->
+                        if (!RolePolicy.canViewRooms(session.user.role)) { navController.popBackStack(); return@composable }
+                        val roomId = entry.arguments?.getString("roomId") ?: return@composable
+                        val parentEntry = remember(entry) {
+                            runCatching { navController.getBackStackEntry(Route.ROOMS) }.getOrNull()
+                        }
+                        if (parentEntry == null) { navController.popBackStack(); return@composable }
+                        val roomsModel: RoomsViewModel = viewModel(
+                            viewModelStoreOwner = parentEntry,
+                            factory = RoomsViewModel.Factory(container.roomsRepository),
+                        )
+                        val roomsState by roomsModel.state.collectAsStateWithLifecycle()
+                        RoomDetailsScreen(roomsState, roomId, session.user.role, navController::navigateUp)
                     }
                     composable(Route.HOUSEKEEPING) {
                         if (!RolePolicy.canViewHousekeeping(session.user.role)) {
@@ -141,6 +244,52 @@ fun ResortProApp(viewModel: AuthViewModel, container: AppContainer, activity: Fr
                             onLogout = viewModel::logout,
                         )
                     }
+                    composable(Route.GUESTS) {
+                        if (!RolePolicy.canViewGuests(session.user.role)) { navController.popBackStack(); return@composable }
+                        val model: GuestsViewModel = viewModel(factory = GuestsViewModel.Factory(container.guestsRepository))
+                        GuestsScreen(model, session.user.role, navController::navigateUp) { id -> navController.navigate("guest/${Uri.encode(id)}") }
+                    }
+                    composable(Route.GUEST_DETAILS) { entry ->
+                        if (!RolePolicy.canViewGuests(session.user.role)) { navController.popBackStack(); return@composable }
+                        val id = entry.arguments?.getString("guestId") ?: return@composable
+                        val model: GuestDetailsViewModel = viewModel(factory = GuestDetailsViewModel.Factory(container.guestsRepository, id))
+                        GuestDetailsScreen(model, session.user.role, navController::navigateUp) { id -> navController.navigate("booking/${Uri.encode(id)}") }
+                    }
+                    composable(Route.BOOKING_DETAILS) { entry ->
+                        if (!RolePolicy.canViewGuests(session.user.role)) { navController.popBackStack(); return@composable }
+                        val id = entry.arguments?.getString("bookingId") ?: return@composable
+                        val model: BookingDetailsViewModel = viewModel(factory = BookingDetailsViewModel.Factory(container.guestsRepository, id))
+                        BookingDetailsScreen(
+                            model, session.user.role, navController::navigateUp, true,
+                            onOpenBill = { id -> navController.navigate("bill/${Uri.encode(id)}") },
+                            onOpenCheckoutPreview = if (BuildConfig.OFFLINE_UI_PREVIEW) {
+                                { id -> navController.navigate("preview-checkout/${Uri.encode(id)}") }
+                            } else null,
+                        )
+                    }
+                    composable(Route.BILL) { entry ->
+                        if (!RolePolicy.canViewGuests(session.user.role)) { navController.popBackStack(); return@composable }
+                        val id = entry.arguments?.getString("bookingId") ?: return@composable
+                        val model: BillViewModel = viewModel(factory = BillViewModel.Factory(container.guestsRepository, id))
+                        BillScreen(model, session.user.role, navController::navigateUp)
+                    }
+                    composable(Route.PREVIEW_ANALYTICS) {
+                        // The real endpoint currently uses requireAuth without a financial-role gate.
+                        // Do not connect real analytics until server-side authorization is enforced.
+                        if (!BuildConfig.OFFLINE_UI_PREVIEW || !RolePolicy.canViewAnalytics(session.user.role)) {
+                            navController.popBackStack()
+                            return@composable
+                        }
+                        PreviewAnalyticsScreen(session.user.role, navController::navigateUp)
+                    }
+                    composable(Route.PREVIEW_CHECKOUT) { entry ->
+                        if (!BuildConfig.OFFLINE_UI_PREVIEW || !RolePolicy.canViewGuests(session.user.role)) {
+                            navController.popBackStack()
+                            return@composable
+                        }
+                        val id = entry.arguments?.getString("bookingId") ?: return@composable
+                        PreviewCheckoutScreen(id, session.user.role, navController::navigateUp)
+                    }
                     composable(Route.WALK_IN) {
                         if (!RolePolicy.canCreateWalkIn(session.user.role)) {
                             navController.popBackStack()
@@ -152,6 +301,9 @@ fun ResortProApp(viewModel: AuthViewModel, container: AppContainer, activity: Fr
                         WalkInScreen(screenModel, session, navController::navigateUp, viewModel::logout)
                     }
                 }
+                }
+            }
+        }
             }
         }
     }

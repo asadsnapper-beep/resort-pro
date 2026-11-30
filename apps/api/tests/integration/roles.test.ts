@@ -72,6 +72,24 @@ afterAll(async () => {
 const req = (method: 'GET' | 'POST' | 'PATCH' | 'DELETE', url: string, role: string, payload?: object) =>
   app.inject({ method, url, headers: { Authorization: `Bearer ${tokens[role]}` }, payload });
 
+// ── Financial analytics ──────────────────────────────────────────────────────
+describe('Dashboard analytics — role permissions', () => {
+  it.each(['OWNER', 'MANAGER'])('%s can view analytics', async (role) => {
+    const res = await req('GET', '/api/dashboard/analytics', role);
+    expect(res.statusCode).toBe(200);
+  });
+
+  it.each(['RECEPTIONIST', 'STAFF', 'SHAREHOLDER', 'CHEF'])('%s cannot view analytics', async (role) => {
+    const res = await req('GET', '/api/dashboard/analytics', role);
+    expect(res.statusCode).toBe(403);
+  });
+
+  it('rejects unauthenticated requests', async () => {
+    const res = await app.inject({ method: 'GET', url: '/api/dashboard/analytics' });
+    expect(res.statusCode).toBe(401);
+  });
+});
+
 // ── F&B Orders ────────────────────────────────────────────────────────────────
 describe('F&B Orders — role permissions', () => {
   it('CHEF can GET /api/food-orders', async () => {

@@ -8,13 +8,18 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
+import site.resortpro.android.BuildConfig
 import site.resortpro.android.core.network.ApiException
+import site.resortpro.android.core.network.UserDto
+import site.resortpro.android.core.network.TenantDto
 import site.resortpro.android.core.security.AppLock
 import site.resortpro.android.core.security.LastResortStore
 
 data class AuthUiState(
     val isRestoring: Boolean = true,
+    val restoreNeedsConnection: Boolean = false,
     val isSubmitting: Boolean = false,
     val slug: String = "",
     val email: String = "",
@@ -23,6 +28,7 @@ data class AuthUiState(
     val validation: LoginValidation = LoginValidation(),
     val errorMessage: String? = null,
     val verificationRequired: Boolean = false,
+    val sessionExpired: Boolean = false,
     val session: AuthenticatedSession? = null,
     /** A restored session held back until the device unlock is satisfied. */
     val lockedSession: AuthenticatedSession? = null,
@@ -52,7 +58,31 @@ class AuthViewModel(
     val state: StateFlow<AuthUiState> = mutableState.asStateFlow()
 
     init {
-        restoreSession()
+        viewModelScope.launch {
+            repository.sessionInvalidations.drop(1).collect {
+                mutableState.update { current ->
+                    if (repository.hasAccessToken() || (current.session == null && current.lockedSession == null)) current
+                    else AuthUiState(isRestoring = false, slug = current.slug, email = current.email, sessionExpired = true)
+                }
+            }
+        }
+        if (BuildConfig.OFFLINE_UI_PREVIEW) {
+            val sample = AuthenticatedSession(
+                user = UserDto("offline-user", "preview@example.invalid", "Preview", "User", "OWNER", "offline-resort"),
+                tenant = TenantDto("offline-resort", "Sample Resort", "offline", "PREVIEW", isActive = true),
+            )
+            mutableState.update { it.copy(isRestoring = false, session = sample) }
+            loadHome(sample)
+        } else restoreSession()
+    }
+
+    fun selectOfflinePreviewRole(role: String) {
+        if (!BuildConfig.OFFLINE_UI_PREVIEW || role !in setOf("OWNER", "MANAGER", "RECEPTIONIST", "STAFF", "SHAREHOLDER")) return
+        val current = mutableState.value.session ?: return
+        if (current.user.role == role) return
+        val next = current.copy(user = current.user.copy(role = role))
+        mutableState.update { it.copy(session = next, home = null, homeError = null, homeSyncedAt = null, homeFromCache = false, isHomeLoading = false) }
+        loadHome(next)
     }
 
     fun updateSlug(value: String) {
@@ -91,6 +121,7 @@ class AuthViewModel(
                     isSubmitting = true,
                     errorMessage = null,
                     verificationRequired = false,
+                    sessionExpired = false,
                     validation = validation,
                 )
             }
@@ -122,6 +153,7 @@ class AuthViewModel(
     }
 
     fun logout() {
+        if (BuildConfig.OFFLINE_UI_PREVIEW) return
         viewModelScope.launch {
             mutableState.update { it.copy(isSubmitting = true) }
             repository.logout()
@@ -136,19 +168,32 @@ class AuthViewModel(
     }
 
     private fun restoreSession() {
+        mutableState.update { it.copy(isRestoring = true, restoreNeedsConnection = false) }
         viewModelScope.launch {
-            val session = repository.restoreSession()
-            // A password was typed once, days ago. If the resort turned the lock
-            // on, prove it is still the same person before showing anything.
-            if (session != null && appLock.isEnabled()) {
-                mutableState.update {
-                    it.copy(isRestoring = false, lockedSession = session, lockPromptPending = true)
+            when (val result = repository.restoreSession()) {
+                SessionRestoreResult.Retry -> mutableState.update {
+                    it.copy(isRestoring = false, restoreNeedsConnection = true)
                 }
-                return@launch
+                SessionRestoreResult.SignedOut -> mutableState.update {
+                    it.copy(isRestoring = false, restoreNeedsConnection = false, session = null)
+                }
+                is SessionRestoreResult.Restored -> {
+                    val session = result.session
+                    if (appLock.isEnabled()) {
+                        mutableState.update {
+                            it.copy(isRestoring = false, lockedSession = session, lockPromptPending = true)
+                        }
+                    } else {
+                        mutableState.update { it.copy(isRestoring = false, session = session) }
+                        loadHome(session)
+                    }
+                }
             }
-            mutableState.update { it.copy(isRestoring = false, session = session) }
-            if (session != null) loadHome(session)
         }
+    }
+
+    fun retryRestore() {
+        if (!mutableState.value.isRestoring) restoreSession()
     }
 
     /**
@@ -228,7 +273,7 @@ class AuthViewModel(
 
     private fun loadHome(session: AuthenticatedSession) {
         viewModelScope.launch {
-            mutableState.update { it.copy(isHomeLoading = true, homeError = null) }
+            mutableState.update { if (it.session == session) it.copy(isHomeLoading = true, homeError = null) else it }
             val tenantId = session.user.tenantId ?: session.tenant?.id
             if (tenantId == null) {
                 mutableState.update { it.copy(isHomeLoading = false, homeError = "This session has no resort assigned.") }
@@ -237,6 +282,7 @@ class AuthViewModel(
             runCatching { repository.loadHome(session.user.role, tenantId) }
                 .onSuccess { result ->
                     mutableState.update {
+                        if (it.session != session) return@update it
                         it.copy(
                             isHomeLoading = false,
                             home = result.content,
@@ -247,6 +293,7 @@ class AuthViewModel(
                 }
                 .onFailure { error ->
                     mutableState.update {
+                        if (it.session != session) return@update it
                         it.copy(
                             isHomeLoading = false,
                             homeError = error.message ?: "Could not load your dashboard.",

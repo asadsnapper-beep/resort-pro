@@ -58,6 +58,70 @@ data class TenantDto(
 data class DashboardData(val stats: DashboardStats)
 
 @Serializable
+data class GuestSummaryDto(val id: String, val firstName: String, val lastName: String, val phone: String? = null, val email: String? = null)
+
+@Serializable
+data class GuestSearchEnvelope(val success: Boolean, val data: List<GuestSummaryDto> = emptyList(), val pagination: PaginationMeta? = null, val error: String? = null)
+
+@Serializable
+data class GuestSearchRequest(val search: String, val page: Int, val limit: Int = 20)
+
+@Serializable
+data class GuestBookingRoomDto(val number: String, val name: String)
+
+@Serializable
+data class GuestBookingDto(val id: String, val confirmationNo: String, val status: String, val checkIn: String, val checkOut: String, val room: GuestBookingRoomDto? = null)
+
+@Serializable
+data class GuestDetailsDto(val id: String, val firstName: String, val lastName: String, val phone: String? = null, val email: String? = null, val bookings: List<GuestBookingDto> = emptyList())
+
+@Serializable
+data class BookingGuestDto(val firstName: String, val lastName: String)
+
+@Serializable
+data class BookingDetailsDto(
+    val id: String, val confirmationNo: String, val status: String, val checkIn: String, val checkOut: String,
+    val adults: Int, val children: Int, val guest: BookingGuestDto, val room: GuestBookingRoomDto,
+    val paymentStatus: String? = null,
+    @Serializable(with = FlexibleNullableDoubleSerializer::class) val totalAmount: Double? = null,
+    @Serializable(with = FlexibleNullableDoubleSerializer::class) val paidAmount: Double? = null,
+)
+
+@Serializable
+data class BillLineDto(
+    val sourceType: String,
+    val description: String,
+    @Serializable(with = FlexibleDoubleSerializer::class) val total: Double,
+)
+
+@Serializable
+data class BillWarningDto(
+    val kind: String,
+    val description: String,
+    @Serializable(with = FlexibleDoubleSerializer::class) val amount: Double,
+)
+
+@Serializable
+data class BookingBillDto(
+    val bookingId: String,
+    val currency: String,
+    val lines: List<BillLineDto>,
+    @Serializable(with = FlexibleDoubleSerializer::class) val subtotal: Double,
+    @Serializable(with = FlexibleDoubleSerializer::class) val discountAmount: Double,
+    @Serializable(with = FlexibleDoubleSerializer::class) val taxAmount: Double,
+    @Serializable(with = FlexibleDoubleSerializer::class) val grandTotal: Double,
+    @Serializable(with = FlexibleDoubleSerializer::class) val paidAmount: Double,
+    @Serializable(with = FlexibleDoubleSerializer::class) val balanceDue: Double,
+    @Serializable(with = FlexibleDoubleSerializer::class) val deposit: Double,
+    val billedTo: String,
+    val warnings: List<BillWarningDto>,
+) {
+    fun isUsable(): Boolean = bookingId.isNotBlank() && currency.isNotBlank() &&
+        listOf(subtotal, discountAmount, taxAmount, grandTotal, paidAmount, balanceDue, deposit).all { it.isFinite() } &&
+        lines.all { it.total.isFinite() } && warnings.all { it.amount.isFinite() }
+}
+
+@Serializable
 data class DashboardStats(
     val totalRooms: Int = 0,
     val availableRooms: Int = 0,

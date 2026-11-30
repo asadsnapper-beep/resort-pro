@@ -3,6 +3,8 @@ package site.resortpro.android.feature.auth
 import java.io.IOException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -66,10 +68,17 @@ object RolePolicy {
         else -> HomeKind.LIMITED
     }
 
+    fun canViewAnalytics(role: String): Boolean = role in setOf("OWNER", "MANAGER")
+
+    fun canViewGuests(role: String): Boolean = role in setOf("OWNER", "MANAGER", "RECEPTIONIST")
+
     fun canViewRooms(role: String): Boolean = role in setOf("OWNER", "MANAGER", "RECEPTIONIST")
 
     fun canViewHousekeeping(role: String): Boolean =
         role in setOf("OWNER", "MANAGER", "RECEPTIONIST", "STAFF")
+
+    fun canViewFrontDesk(role: String): Boolean =
+        role in setOf("OWNER", "MANAGER", "RECEPTIONIST")
 
     fun canCreateWalkIn(role: String): Boolean =
         role in setOf("OWNER", "MANAGER", "RECEPTIONIST")
@@ -83,32 +92,42 @@ class AuthRepository(
     private val cookieJar: SecureRefreshCookieJar,
     private val refreshCoordinator: RefreshCoordinator,
     private val cacheDao: CacheDao,
+    private val scheduleRenewal: () -> Unit = {},
+    private val cancelRenewal: () -> Unit = {},
 ) {
-    suspend fun login(email: String, password: String, slug: String): AuthenticatedSession {
+    private val sessionMutex = Mutex()
+    val sessionInvalidations = sessionStore.invalidations
+    fun hasAccessToken(): Boolean = sessionStore.accessToken() != null
+
+    suspend fun login(email: String, password: String, slug: String): AuthenticatedSession = sessionMutex.withLock {
         val response = networkCall {
             api.login(LoginRequest(email = email, password = password, slug = slug))
         }
         val data: LoginData = response.requireData()
         sessionStore.setAccessToken(data.token)
-        return AuthenticatedSession(user = data.user, tenant = data.tenant)
+        runCatching { scheduleRenewal() }
+        AuthenticatedSession(user = data.user, tenant = data.tenant)
     }
 
-    suspend fun restoreSession(): AuthenticatedSession? = withContext(Dispatchers.IO) {
-        if (!cookieJar.hasRefreshCookie(baseUrl)) return@withContext null
-        val refreshed = refreshCoordinator.refreshToken(failedToken = null)
-            ?: return@withContext null
-        sessionStore.setAccessToken(refreshed)
+    suspend fun restoreSession(): SessionRestoreResult = withContext(Dispatchers.IO) {
+        sessionMutex.withLock {
+            val result = restoreSavedSession(
+                hasCookie = { cookieJar.hasRefreshCookie(baseUrl) },
+                refresh = { refreshCoordinator.refreshToken(failedToken = null) != null },
+                loadSession = { AuthenticatedSession(user = api.me().requireData()) },
+                clearSession = refreshCoordinator::clearSession,
+            )
+            if (result is SessionRestoreResult.Restored) runCatching { scheduleRenewal() }
+            result
+        }
+    }
 
-        try {
-            val response = api.me()
-            AuthenticatedSession(user = response.requireData())
-        } catch (_: IOException) {
-            // Keep the encrypted refresh cookie. A temporary offline state must
-            // not destroy an otherwise valid session.
-            null
-        } catch (error: ApiException) {
-            if (error.status in setOf(400, 401, 403)) refreshCoordinator.clearSession()
-            null
+    /** Returns false only for a temporary failure while a saved session still exists. */
+    suspend fun renewSavedSession(): Boolean = withContext(Dispatchers.IO) {
+        sessionMutex.withLock {
+            !cookieJar.hasRefreshCookie(baseUrl) ||
+                refreshCoordinator.refreshToken(failedToken = null) != null ||
+                !cookieJar.hasRefreshCookie(baseUrl)
         }
     }
 
@@ -157,9 +176,11 @@ class AuthRepository(
         CachedValue(value, entry.syncedAt, fromCache = true)
     }
 
-    suspend fun logout() {
+    suspend fun logout(): Unit = sessionMutex.withLock {
         runCatching { networkCall(api::logout) }
         refreshCoordinator.clearSession()
+        runCatching { cancelRenewal() }
+        Unit
     }
 
     fun clearLocalSession() {

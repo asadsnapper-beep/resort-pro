@@ -29,6 +29,12 @@ class WalkInValidatorTest {
     }
 
     @Test
+    fun nonFiniteAdvanceIsRejected() {
+        assertEquals("Enter a valid amount.", validate(advance = "NaN").advanceError)
+        assertEquals("Enter a valid amount.", validate(advance = "Infinity").advanceError)
+    }
+
+    @Test
     fun payLaterRejectsStaleAdvance() {
         assertEquals(
             "Advance is not used for Pay later.",

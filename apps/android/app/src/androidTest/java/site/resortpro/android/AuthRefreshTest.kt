@@ -1,5 +1,7 @@
 package site.resortpro.android
 
+import android.content.Context
+import android.content.ContextWrapper
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import java.util.concurrent.atomic.AtomicInteger
@@ -27,6 +29,12 @@ import site.resortpro.android.core.security.SessionStore
 class AuthRefreshTest {
     private lateinit var server: MockWebServer
 
+    // Tests must never clear or overwrite the preview user's saved session.
+    private fun testContext(): Context = object : ContextWrapper(ApplicationProvider.getApplicationContext<Context>()) {
+        override fun getSharedPreferences(name: String, mode: Int) =
+            super.getSharedPreferences("test_auth_refresh_" + name, mode)
+    }
+
     @Before fun startServer() {
         server = MockWebServer()
         server.start()
@@ -53,11 +61,11 @@ class AuthRefreshTest {
         }
 
         val store = SessionStore().apply { setAccessToken("old-token") }
-        val cookieJar = SecureRefreshCookieJar(ApplicationProvider.getApplicationContext(), Json)
+        val cookieJar = SecureRefreshCookieJar(testContext(), Json)
         val baseUrl = server.url("/")
         cookieJar.saveFromResponse(
             baseUrl,
-            listOf(Cookie.Builder().name("refreshToken").value("cookie").domain(baseUrl.host).path("/").build()),
+            listOf(Cookie.Builder().name("rp_refresh").value("cookie").domain(baseUrl.host).path("/").build()),
         )
         val refresh = RefreshCoordinator(OkHttpClient.Builder().cookieJar(cookieJar).build(), baseUrl, Json, store, cookieJar)
         val client = OkHttpClient.Builder()
@@ -74,4 +82,36 @@ class AuthRefreshTest {
         assertEquals(2, resourceCalls.get())
         assertEquals(3, server.requestCount)
     }
+    @Test
+    fun rejectedRefreshInvalidatesSession() {
+        server.enqueue(MockResponse().setResponseCode(401))
+        val store = SessionStore().apply { setAccessToken("old-token") }
+        val jar = SecureRefreshCookieJar(testContext(), Json)
+        val base = server.url("/")
+        jar.clear()
+        jar.saveFromResponse(base, listOf(Cookie.Builder().name("rp_refresh").value("cookie").domain(base.host).path("/api/auth").build()))
+        try {
+            val refresh = RefreshCoordinator(OkHttpClient.Builder().cookieJar(jar).build(), base, Json, store, jar)
+            assertEquals(null, refresh.refreshToken("old-token"))
+            assertEquals(null, store.accessToken())
+            assertEquals(1L, store.invalidations.value)
+        } finally { jar.clear() }
+    }
+
+    @Test
+    fun temporaryRefreshFailureKeepsSession() {
+        server.enqueue(MockResponse().setResponseCode(503))
+        val store = SessionStore().apply { setAccessToken("old-token") }
+        val jar = SecureRefreshCookieJar(testContext(), Json)
+        val base = server.url("/")
+        jar.clear()
+        jar.saveFromResponse(base, listOf(Cookie.Builder().name("rp_refresh").value("cookie").domain(base.host).path("/api/auth").build()))
+        try {
+            val refresh = RefreshCoordinator(OkHttpClient.Builder().cookieJar(jar).build(), base, Json, store, jar)
+            assertEquals(null, refresh.refreshToken("old-token"))
+            assertEquals("old-token", store.accessToken())
+            assertEquals(0L, store.invalidations.value)
+        } finally { jar.clear() }
+    }
+
 }
