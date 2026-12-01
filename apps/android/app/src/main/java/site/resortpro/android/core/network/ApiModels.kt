@@ -50,6 +50,7 @@ data class TenantDto(
     val planStatus: String? = null,
     val trialEndsAt: String? = null,
     val currency: String? = null,
+    val timezone: String? = null,
     val isActive: Boolean,
     val onboardingStep: Int? = null,
     val onboardingCompletedAt: String? = null,

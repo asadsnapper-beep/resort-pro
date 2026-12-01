@@ -296,7 +296,7 @@ fun ResortProApp(viewModel: AuthViewModel, container: AppContainer, activity: Fr
                             return@composable
                         }
                         val screenModel: WalkInViewModel = viewModel(
-                            factory = WalkInViewModel.Factory(container.walkInRepository),
+                            factory = WalkInViewModel.Factory(container.walkInRepository, session.tenant?.timezone),
                         )
                         WalkInScreen(screenModel, session, navController::navigateUp, viewModel::logout)
                     }

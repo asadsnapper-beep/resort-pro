@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Locale
+import java.util.TimeZone
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import site.resortpro.android.feature.rooms.AvailabilityRequestVersion
@@ -76,8 +77,11 @@ data class WalkInUiState(
 
 class WalkInViewModel(
     private val repository: WalkInRepository,
+    private val resortTimezone: String? = null,
+    private val clock: () -> Long = System::currentTimeMillis,
+    private val deviceZone: TimeZone = TimeZone.getDefault(),
 ) : ViewModel() {
-    private val mutableState = MutableStateFlow(WalkInUiState())
+    private val mutableState = MutableStateFlow(initialWalkInState(resortTimezone, clock, deviceZone))
     val state: StateFlow<WalkInUiState> = mutableState.asStateFlow()
     private var prepared = false
     private val availabilityVersion = AvailabilityRequestVersion()
@@ -434,7 +438,7 @@ class WalkInViewModel(
         availabilityVersion.next()
         quoteVersion.next()
         discardPendingDocuments()
-        mutableState.value = WalkInUiState()
+        mutableState.value = initialWalkInState(resortTimezone, clock, deviceZone)
         prepared = false
         prepare()
     }
@@ -456,11 +460,14 @@ class WalkInViewModel(
         mutableState.value.documents.forEach { File(it.path).delete() }
     }
 
-    class Factory(private val repository: WalkInRepository) : ViewModelProvider.Factory {
+    class Factory(
+        private val repository: WalkInRepository,
+        private val resortTimezone: String? = null,
+    ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
             require(modelClass.isAssignableFrom(WalkInViewModel::class.java))
-            return WalkInViewModel(repository) as T
+            return WalkInViewModel(repository, resortTimezone) as T
         }
     }
 }
@@ -472,6 +479,22 @@ internal fun WalkInUiState.withConfirmedBooking(booking: WalkInBookingDto): Walk
         isUploadingDocuments = documents.isNotEmpty(),
         documentNote = null,
     )
+
+/** Resolve both dates from the same instant; missing or invalid IDs use the device zone. */
+internal fun initialWalkInState(
+    resortTimezone: String?,
+    clock: () -> Long,
+    deviceZone: TimeZone,
+): WalkInUiState {
+    val id = resortTimezone?.trim()
+    val zone = if (!id.isNullOrEmpty() && id in TimeZone.getAvailableIDs()) TimeZone.getTimeZone(id) else deviceZone
+    val calendar = Calendar.getInstance(zone).apply { timeInMillis = clock() }
+    val format = SimpleDateFormat("yyyy-MM-dd", Locale.ROOT).apply { timeZone = zone }
+    val checkIn = format.format(calendar.time)
+    calendar.add(Calendar.DAY_OF_YEAR, 1)
+    val checkOut = format.format(calendar.time)
+    return WalkInUiState(checkIn = checkIn, checkOut = checkOut)
+}
 
 private fun walkInDate(daysFromToday: Int): String {
     val calendar = Calendar.getInstance().apply { add(Calendar.DAY_OF_YEAR, daysFromToday) }

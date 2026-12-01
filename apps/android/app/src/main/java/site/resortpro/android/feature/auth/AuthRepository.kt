@@ -106,7 +106,7 @@ class AuthRepository(
         val data: LoginData = response.requireData()
         sessionStore.setAccessToken(data.token)
         val tenantCacheKey = cacheKey("session-tenant:$baseUrl", data.tenant.id)
-        if (data.tenant.currency.isNullOrBlank()) {
+        if (data.tenant.currency.isNullOrBlank() && data.tenant.timezone.isNullOrBlank()) {
             cacheDao.delete(tenantCacheKey)
         } else {
             cacheDao.upsert(CacheEntryEntity(tenantCacheKey, json.encodeToString(data.tenant), System.currentTimeMillis()))
