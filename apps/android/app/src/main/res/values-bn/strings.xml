@@ -358,6 +358,5 @@
     <string name="checkout_confirmed_after_problem">সংযোগের সমস্যার পর চেক-আউট নিশ্চিত হয়েছে। পেমেন্ট যাচাই করতে বিল দেখুন।</string>
     <string name="checkout_unknown">ফল নিশ্চিত করা যায়নি। আবার চেষ্টা করার আগে বুকিং যাচাই করুন।</string>
     <string name="checkout_session_expired">সেশনের মেয়াদ শেষ — আবার লগইন করুন।</string>
-    <string name="checkout_session_refreshed">সেশন হালনাগাদ হয়েছে। আবার চেষ্টা করার আগে বুকিং খুলে বর্তমান বিল দেখুন।</string>
     <string name="checkout_not_allowed">এই অতিথির চেক-আউট করার অনুমতি আপনার নেই।</string>
 </resources>

@@ -356,6 +356,5 @@
     <string name="checkout_confirmed_after_problem">Checkout confirmed after a connection problem. Check the bill to verify payment.</string>
     <string name="checkout_unknown">We could not confirm the result. Check the booking before trying again.</string>
     <string name="checkout_session_expired">Session expired — log in again.</string>
-    <string name="checkout_session_refreshed">Session refreshed. Open the booking and review the current bill before trying again.</string>
     <string name="checkout_not_allowed">You do not have permission to check out this guest.</string>
 </resources>

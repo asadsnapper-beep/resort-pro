@@ -19,7 +19,6 @@ sealed interface CheckoutOutcome {
     data object ConfirmedAfterProblem : CheckoutOutcome
     data object Unknown : CheckoutOutcome
     data object SessionExpired : CheckoutOutcome
-    data object SessionRefreshed : CheckoutOutcome
     data object NotAllowed : CheckoutOutcome
 }
 
@@ -108,7 +107,6 @@ class CheckoutReviewViewModel(
                 CheckoutResult.Uncertain, is CheckoutResult.AlreadyCheckedOut -> reconcile(action, snapshot.booking.id)
                 is CheckoutResult.Failed -> if (result.mayHaveCommitted) reconcile(action, snapshot.booking.id) else null
                 CheckoutResult.SessionExpired -> CheckoutOutcome.SessionExpired
-                CheckoutResult.SessionRefreshed -> CheckoutOutcome.SessionRefreshed
                 CheckoutResult.NotAllowed -> CheckoutOutcome.NotAllowed
                 is CheckoutResult.NotCheckedIn -> null
             }

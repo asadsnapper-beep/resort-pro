@@ -10,6 +10,7 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okio.ByteString.Companion.encodeUtf8
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.SocketPolicy
@@ -31,8 +32,12 @@ class CheckoutRepositoryTest {
     private val server = MockWebServer()
     private val json = Json { ignoreUnknownKeys = true; explicitNulls = false; encodeDefaults = true }
     private lateinit var repository: CheckoutRepository
+    private fun token(user: String = "u1", tenant: String = "t1", version: Int = 1) =
+        "header.${"""{"sub":"$user","tenantId":"$tenant","exp":$version}""".encodeUtf8().base64Url().trimEnd('=')}.signature"
+    private val oldToken = token()
+    private val freshToken = token(version = 2)
     private val credentials = object : CheckoutCredentials {
-        var token: String? = "old-token"
+        var token: String? = oldToken
         var refreshCalls = 0
         var refreshAction: (String) -> String? = { null }
         override fun accessToken(): String? = token
@@ -104,24 +109,28 @@ class CheckoutRepositoryTest {
         assertEquals(0, credentials.refreshCalls)
     }
 
-    @Test fun unauthorizedRefreshesButDoesNotResendCheckout() = runBlocking {
+    @Test fun unauthorizedRefreshesAndResendsExactlyOnce() = runBlocking {
         server.enqueue(MockResponse().setResponseCode(401))
-        server.enqueue(MockResponse().setResponseCode(200).setBody("fresh-token"))
+        server.enqueue(MockResponse().setResponseCode(200).setBody(freshToken))
         server.enqueue(success(0))
         credentials.refreshAction = { failed ->
-            assertEquals("old-token", failed)
+            assertEquals(oldToken, failed)
             val refresh = Request.Builder().url(server.url("/api/auth/refresh")).post("{}".toRequestBody()).build()
             checkoutClient(OkHttpClient()).newCall(refresh).execute().use { if (it.isSuccessful) it.body.string() else null }
         }
-        assertEquals(CheckoutResult.SessionRefreshed, submit())
+        assertTrue(submit() is CheckoutResult.Success)
         assertEquals(1, credentials.refreshCalls)
-        assertEquals(2, server.requestCount)
+        assertEquals(3, server.requestCount)
         val first = server.takeRequest()
         val refresh = server.takeRequest()
+        val second = server.takeRequest()
         assertEquals("/api/auth/refresh", refresh.path)
         assertEquals("/api/bookings/booking-1/check-out", first.path)
-        assertEquals("Bearer old-token", first.getHeader("Authorization"))
-        assertEquals("fresh-token", credentials.token)
+        assertEquals(first.path, second.path)
+        assertEquals("PATCH", second.method)
+        assertEquals("Bearer $oldToken", first.getHeader("Authorization"))
+        assertEquals("Bearer $freshToken", second.getHeader("Authorization"))
+        assertEquals(first.body.readUtf8(), second.body.readUtf8())
     }
 
     @Test fun failedRefreshReturnsSessionExpiredWithoutResend() = runBlocking {
@@ -153,22 +162,44 @@ class CheckoutRepositoryTest {
         assertEquals("/api/auth/refresh", server.takeRequest().path)
     }
 
-    @Test fun refreshedSessionDoesNotCauseAutomaticSecondRequest() = runBlocking {
+    @Test fun repeated401DoesNotRefreshOrResendAgain() = runBlocking {
         server.enqueue(MockResponse().setResponseCode(401))
         server.enqueue(MockResponse().setResponseCode(401))
-        credentials.refreshAction = { "fresh-token" }
-        assertEquals(CheckoutResult.SessionRefreshed, submit())
+        credentials.refreshAction = { freshToken }
+        assertEquals(CheckoutResult.SessionExpired, submit())
         assertEquals(1, credentials.refreshCalls)
-        assertEquals(1, server.requestCount)
+        assertEquals(2, server.requestCount)
     }
 
-    @Test fun refreshedSessionDoesNotSendRequestToHangingServer() = runBlocking {
+    @Test fun timeoutAfterResendIsUncertainAndNeverResendsAgain() = runBlocking {
         server.enqueue(MockResponse().setResponseCode(401))
         server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE))
-        credentials.refreshAction = { "fresh-token" }
-        assertEquals(CheckoutResult.SessionRefreshed, submit())
+        credentials.refreshAction = { freshToken }
+        assertEquals(CheckoutResult.Uncertain, submit())
         assertEquals(1, credentials.refreshCalls)
-        assertEquals(1, server.requestCount)
+        assertEquals(2, server.requestCount)
+    }
+
+    @Test fun serverFailureAfterResendIsNotRetriedAgain() = runBlocking {
+        server.enqueue(MockResponse().setResponseCode(401))
+        server.enqueue(MockResponse().setResponseCode(503).setHeader("Retry-After", "0"))
+        server.enqueue(success(0))
+        credentials.refreshAction = { freshToken }
+        val result = submit()
+        assertTrue(result is CheckoutResult.Failed && result.mayHaveCommitted)
+        assertEquals(1, credentials.refreshCalls)
+        assertEquals(2, server.requestCount)
+    }
+
+    @Test fun differentUserOrTenantNeverResends() = runBlocking {
+        for (other in listOf(token(user = "u2"), token(tenant = "t2"), "malformed")) {
+            credentials.token = oldToken
+            credentials.refreshAction = { other }
+            server.enqueue(MockResponse().setResponseCode(401))
+            val before = server.requestCount
+            assertEquals(CheckoutResult.SessionExpired, submit())
+            assertEquals(before + 1, server.requestCount)
+        }
     }
 
     @Test fun missingSessionDoesNotSend() = runBlocking {

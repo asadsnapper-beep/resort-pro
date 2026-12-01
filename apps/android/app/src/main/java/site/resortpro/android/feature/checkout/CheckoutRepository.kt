@@ -34,7 +34,6 @@ sealed interface CheckoutResult {
     /** A server 409, not proof of the booking status: reconcile before showing a final result. */
     data class AlreadyCheckedOut(val message: String?) : CheckoutResult
     data object SessionExpired : CheckoutResult
-    data object SessionRefreshed : CheckoutResult
     data object NotAllowed : CheckoutResult
     data class NotCheckedIn(val message: String) : CheckoutResult
     data object Uncertain : CheckoutResult
@@ -54,22 +53,24 @@ class CheckoutRepository(private val api: CheckoutApi, private val json: Json, p
         if (bookingId.isBlank() || currency.isBlank()) return CheckoutResult.NotCheckedIn("Booking and bill currency are required")
         validation as CheckoutValidation.Valid
         val token = credentials.accessToken()?.takeIf { it.isNotBlank() } ?: return CheckoutResult.SessionExpired
-        val attempt = CheckoutAttempt()
+        var attempt = CheckoutAttempt()
         return try {
             val request = CheckoutRequest(validation.amount.toDouble(), validation.method.name)
-            val response = api.checkOut(bookingId, request, "Bearer $token", attempt)
+            var response = api.checkOut(bookingId, request, "Bearer $token", attempt)
             if (response.code() == 401) {
                 // This route's 401 is produced by its pre-handler, before any checkout work.
                 response.errorBody()?.close()
-                try {
+                val refreshed = try {
                     credentials.refresh(token)?.takeIf { it.isNotBlank() }
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (_: Exception) {
                     null
                 } ?: return CheckoutResult.SessionExpired
-                // Even a confirmed pre-handler 401 is never replayed automatically.
-                return CheckoutResult.SessionRefreshed
+                // Only retry the pre-handler 401, once, with the same authenticated principal.
+                if (!sameCheckoutIdentity(token, refreshed) || credentials.accessToken() != refreshed) return CheckoutResult.SessionExpired
+                attempt = CheckoutAttempt()
+                response = api.checkOut(bookingId, request, "Bearer $refreshed", attempt)
             }
             if (response.isSuccessful) {
                 val data = response.body()?.takeIf { it.success }?.data

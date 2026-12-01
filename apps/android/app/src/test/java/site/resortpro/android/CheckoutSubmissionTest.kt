@@ -67,7 +67,7 @@ class CheckoutSubmissionTest {
     }
 
     @Test fun sessionAndRoleFailuresAreDistinctAndNeverReconcile() = runBlocking {
-        for ((result, expected) in listOf(CheckoutResult.SessionExpired to CheckoutOutcome.SessionExpired, CheckoutResult.SessionRefreshed to CheckoutOutcome.SessionRefreshed, CheckoutResult.NotAllowed to CheckoutOutcome.NotAllowed)) {
+        for ((result, expected) in listOf(CheckoutResult.SessionExpired to CheckoutOutcome.SessionExpired, CheckoutResult.NotAllowed to CheckoutOutcome.NotAllowed)) {
             val f = Fake(); f.outcome = result; val m = model(f, this)
             m.confirm(); yield(); assertEquals(expected, m.state.value.outcome); assertEquals(0, f.reconciles); assertEquals(1, f.submits)
         }

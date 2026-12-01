@@ -123,9 +123,6 @@ class CheckoutFlowTest {
         compose.onNodeWithText("Recorded:", substring = true).assertDoesNotExist()
         compose.runOnIdle { outcome = CheckoutOutcome.SessionExpired }
         compose.onNodeWithText("Session expired — log in again.").assertIsDisplayed()
-        compose.runOnIdle { outcome = CheckoutOutcome.SessionRefreshed }
-        compose.onNodeWithText("Session refreshed. Open the booking and review the current bill before trying again.").assertIsDisplayed()
-        compose.onNodeWithText("Try again").assertDoesNotExist()
         compose.runOnIdle { outcome = CheckoutOutcome.NotAllowed }
         compose.onNodeWithText("You do not have permission to check out this guest.").assertIsDisplayed()
     }

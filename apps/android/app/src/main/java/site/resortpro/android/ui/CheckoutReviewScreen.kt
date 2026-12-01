@@ -174,7 +174,6 @@ internal fun CheckoutResultContent(state: CheckoutReviewState, onDone: () -> Uni
                 else -> {
                     val message = when (outcome) {
                         CheckoutOutcome.SessionExpired -> R.string.checkout_session_expired
-                        CheckoutOutcome.SessionRefreshed -> R.string.checkout_session_refreshed
                         CheckoutOutcome.NotAllowed -> R.string.checkout_not_allowed
                         else -> R.string.checkout_unknown
                     }
