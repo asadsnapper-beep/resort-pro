@@ -209,7 +209,7 @@ fun ResortProApp(viewModel: AuthViewModel, container: AppContainer, activity: Fr
                             return@composable
                         }
                         val screenModel: RoomsViewModel = viewModel(
-                            factory = RoomsViewModel.Factory(container.roomsRepository),
+                            factory = RoomsViewModel.Factory(container.roomsRepository, session.tenant?.timezone),
                         )
                         RoomsScreen(screenModel, session, navController::navigateUp, viewModel::logout) { id ->
                             navController.navigate("room/${Uri.encode(id)}")
@@ -224,7 +224,7 @@ fun ResortProApp(viewModel: AuthViewModel, container: AppContainer, activity: Fr
                         if (parentEntry == null) { navController.popBackStack(); return@composable }
                         val roomsModel: RoomsViewModel = viewModel(
                             viewModelStoreOwner = parentEntry,
-                            factory = RoomsViewModel.Factory(container.roomsRepository),
+                            factory = RoomsViewModel.Factory(container.roomsRepository, session.tenant?.timezone),
                         )
                         val roomsState by roomsModel.state.collectAsStateWithLifecycle()
                         RoomDetailsScreen(roomsState, roomId, session.user.role, navController::navigateUp)

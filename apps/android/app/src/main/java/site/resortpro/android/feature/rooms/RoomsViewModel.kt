@@ -3,9 +3,8 @@ package site.resortpro.android.feature.rooms
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
-import java.text.SimpleDateFormat
-import java.util.Calendar
-import java.util.Locale
+import java.util.TimeZone
+import site.resortpro.android.core.time.resortStayDates
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -21,8 +20,8 @@ data class RoomsUiState(
     val rooms: List<RoomDto> = emptyList(),
     val availableRooms: List<RoomDto>? = null,
     val availabilityCheckedAt: Long? = null,
-    val checkIn: String = defaultDate(daysFromToday = 1),
-    val checkOut: String = defaultDate(daysFromToday = 2),
+    val checkIn: String = resortStayDates(null, 1).first,
+    val checkOut: String = resortStayDates(null, 1).second,
     val validation: AvailabilityValidation = AvailabilityValidation(),
     val isLoading: Boolean = false,
     val isAvailabilityLoading: Boolean = false,
@@ -42,8 +41,11 @@ internal class AvailabilityRequestVersion {
 
 class RoomsViewModel(
     private val repository: RoomsRepository,
+    resortTimezone: String? = null,
+    clock: () -> Long = System::currentTimeMillis,
+    deviceZone: TimeZone = TimeZone.getDefault(),
 ) : ViewModel() {
-    private val mutableState = MutableStateFlow(RoomsUiState())
+    private val mutableState = MutableStateFlow(initialRoomsState(resortTimezone, clock, deviceZone))
     val state: StateFlow<RoomsUiState> = mutableState.asStateFlow()
     private val availabilityVersion = AvailabilityRequestVersion()
 
@@ -145,16 +147,21 @@ class RoomsViewModel(
 
     class Factory(
         private val repository: RoomsRepository,
+        private val resortTimezone: String? = null,
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
             require(modelClass.isAssignableFrom(RoomsViewModel::class.java))
-            return RoomsViewModel(repository) as T
+            return RoomsViewModel(repository, resortTimezone) as T
         }
     }
 }
 
-private fun defaultDate(daysFromToday: Int): String {
-    val calendar = Calendar.getInstance().apply { add(Calendar.DAY_OF_YEAR, daysFromToday) }
-    return SimpleDateFormat("yyyy-MM-dd", Locale.ROOT).format(calendar.time)
+internal fun initialRoomsState(
+    resortTimezone: String?,
+    clock: () -> Long,
+    deviceZone: TimeZone,
+): RoomsUiState {
+    val (checkIn, checkOut) = resortStayDates(resortTimezone, 1, clock, deviceZone)
+    return RoomsUiState(checkIn = checkIn, checkOut = checkOut)
 }

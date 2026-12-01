@@ -4,9 +4,9 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import java.text.SimpleDateFormat
-import java.util.Calendar
 import java.util.Locale
 import java.util.TimeZone
+import site.resortpro.android.core.time.resortStayDates
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import site.resortpro.android.feature.rooms.AvailabilityRequestVersion
@@ -27,8 +27,8 @@ import site.resortpro.android.feature.rooms.AvailabilityValidator
 data class WalkInUiState(
     val guestName: String = "",
     val guestPhone: String = "",
-    val checkIn: String = walkInDate(0),
-    val checkOut: String = walkInDate(1),
+    val checkIn: String = resortStayDates(null, 0).first,
+    val checkOut: String = resortStayDates(null, 0).second,
     val adults: Int = 1,
     val children: Int = 0,
     val roomNotes: String = "",
@@ -486,19 +486,8 @@ internal fun initialWalkInState(
     clock: () -> Long,
     deviceZone: TimeZone,
 ): WalkInUiState {
-    val id = resortTimezone?.trim()
-    val zone = if (!id.isNullOrEmpty() && id in TimeZone.getAvailableIDs()) TimeZone.getTimeZone(id) else deviceZone
-    val calendar = Calendar.getInstance(zone).apply { timeInMillis = clock() }
-    val format = SimpleDateFormat("yyyy-MM-dd", Locale.ROOT).apply { timeZone = zone }
-    val checkIn = format.format(calendar.time)
-    calendar.add(Calendar.DAY_OF_YEAR, 1)
-    val checkOut = format.format(calendar.time)
+    val (checkIn, checkOut) = resortStayDates(resortTimezone, 0, clock, deviceZone)
     return WalkInUiState(checkIn = checkIn, checkOut = checkOut)
-}
-
-private fun walkInDate(daysFromToday: Int): String {
-    val calendar = Calendar.getInstance().apply { add(Calendar.DAY_OF_YEAR, daysFromToday) }
-    return SimpleDateFormat("yyyy-MM-dd", Locale.ROOT).format(calendar.time)
 }
 
 private fun nightsBetween(checkIn: String, checkOut: String): Int {

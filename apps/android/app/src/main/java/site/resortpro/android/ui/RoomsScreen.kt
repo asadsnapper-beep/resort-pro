@@ -197,7 +197,7 @@ private fun formatSyncTime(timestamp: Long): String =
     DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(timestamp))
 
 @Composable
-private fun AvailabilityForm(
+internal fun AvailabilityForm(
     checkIn: String,
     checkOut: String,
     checkInError: String?,
