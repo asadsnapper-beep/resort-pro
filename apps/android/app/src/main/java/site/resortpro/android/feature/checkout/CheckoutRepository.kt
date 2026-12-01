@@ -33,6 +33,7 @@ sealed interface CheckoutResult {
     data class Success(val summary: CheckoutSummary) : CheckoutResult
     /** A server 409, not proof of the booking status: reconcile before showing a final result. */
     data class AlreadyCheckedOut(val message: String?) : CheckoutResult
+    data object SessionExpired : CheckoutResult
     data object NotAllowed : CheckoutResult
     data class NotCheckedIn(val message: String) : CheckoutResult
     data object Uncertain : CheckoutResult
@@ -40,15 +41,36 @@ sealed interface CheckoutResult {
     data class Failed(val message: String, val mayHaveCommitted: Boolean = false) : CheckoutResult
 }
 
-class CheckoutRepository(private val api: CheckoutApi, private val json: Json) {
+interface CheckoutCredentials {
+    fun accessToken(): String?
+    suspend fun refresh(failedToken: String): String?
+}
+
+class CheckoutRepository(private val api: CheckoutApi, private val json: Json, private val credentials: CheckoutCredentials) {
     suspend fun checkOut(bookingId: String, amount: String, method: String, balanceDue: BigDecimal, currency: String): CheckoutResult {
         val validation = validateCheckout(amount, balanceDue, method)
         if (validation is CheckoutValidation.Invalid) return CheckoutResult.NotCheckedIn(validation.reason)
         if (bookingId.isBlank() || currency.isBlank()) return CheckoutResult.NotCheckedIn("Booking and bill currency are required")
         validation as CheckoutValidation.Valid
-        val attempt = CheckoutAttempt()
+        val token = credentials.accessToken()?.takeIf { it.isNotBlank() } ?: return CheckoutResult.SessionExpired
+        var attempt = CheckoutAttempt()
         return try {
-            val response = api.checkOut(bookingId, CheckoutRequest(validation.amount.toDouble(), validation.method.name), attempt)
+            val request = CheckoutRequest(validation.amount.toDouble(), validation.method.name)
+            var response = api.checkOut(bookingId, request, "Bearer $token", attempt)
+            if (response.code() == 401) {
+                // This route's 401 is produced by its pre-handler, before any checkout work.
+                response.errorBody()?.close()
+                val refreshed = try {
+                    credentials.refresh(token)?.takeIf { it.isNotBlank() }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    null
+                } ?: return CheckoutResult.SessionExpired
+                // The first response proves no checkout took place; all other results must not replay.
+                attempt = CheckoutAttempt()
+                response = api.checkOut(bookingId, request, "Bearer $refreshed", attempt)
+            }
             if (response.isSuccessful) {
                 val data = response.body()?.takeIf { it.success }?.data
                 val summary = data?.checkoutSummary
@@ -63,7 +85,8 @@ class CheckoutRepository(private val api: CheckoutApi, private val json: Json) {
                     runCatching { json.decodeFromString<ApiEnvelope<Unit>>(raw).error }.getOrNull()
                 }
                 when (response.code()) {
-                    401, 403 -> CheckoutResult.NotAllowed
+                    401 -> CheckoutResult.SessionExpired
+                    403 -> CheckoutResult.NotAllowed
                     408 -> CheckoutResult.Uncertain
                     409 -> CheckoutResult.AlreadyCheckedOut(message)
                     in 400..499 -> CheckoutResult.NotCheckedIn(message ?: "Checkout was rejected")

@@ -26,6 +26,7 @@ import site.resortpro.android.core.security.SessionStore
 import site.resortpro.android.core.database.CacheDao
 import site.resortpro.android.core.database.CacheEntryEntity
 import site.resortpro.android.core.database.cacheKey
+import site.resortpro.android.feature.guests.BillState
 
 data class AuthenticatedSession(
     val user: UserDto,
@@ -82,6 +83,12 @@ object RolePolicy {
 
     fun canCreateWalkIn(role: String): Boolean =
         role in setOf("OWNER", "MANAGER", "RECEPTIONIST")
+
+    /** The caller explicitly supplies freshness; a retained bill alone is not proof it is current. */
+    fun canCheckOut(role: String, bookingId: String, bookingStatus: String?, billState: BillState, billIsStale: Boolean): Boolean =
+        canViewGuests(role) && bookingStatus == "CHECKED_IN" && !billIsStale &&
+            !billState.loading && billState.error == null &&
+            billState.bill?.let { it.bookingId == bookingId && bookingId.isNotBlank() && it.isUsable() } == true
 }
 
 class AuthRepository(

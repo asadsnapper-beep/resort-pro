@@ -11,6 +11,7 @@ import okhttp3.RequestBody
 import okio.BufferedSink
 import retrofit2.Response
 import retrofit2.http.Body
+import retrofit2.http.Header
 import retrofit2.http.PATCH
 import retrofit2.http.Path
 import retrofit2.http.Tag
@@ -38,6 +39,7 @@ interface CheckoutApi {
     suspend fun checkOut(
         @Path("id") bookingId: String,
         @Body request: CheckoutRequest,
+        @Header("Authorization") authorization: String,
         @Tag attempt: CheckoutAttempt,
     ): Response<ApiEnvelope<CheckoutResponse>>
 }

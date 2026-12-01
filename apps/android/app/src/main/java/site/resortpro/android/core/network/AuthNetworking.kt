@@ -71,7 +71,7 @@ class RefreshCoordinator(
     private val cookieJar: SecureRefreshCookieJar,
 ) {
     @Synchronized
-    fun refreshToken(failedToken: String?): String? {
+    fun refreshToken(failedToken: String?, requestClient: OkHttpClient = client): String? {
         val currentToken = sessionStore.accessToken()
         if (currentToken != null && failedToken != null && currentToken != failedToken) {
             return currentToken
@@ -88,7 +88,7 @@ class RefreshCoordinator(
             .build()
 
         return runCatching {
-            client.newCall(request).execute().use { response ->
+            requestClient.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) {
                     if (response.code in setOf(400, 401, 403)) invalidateSession()
                     return null

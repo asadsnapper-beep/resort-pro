@@ -1,6 +1,8 @@
 package site.resortpro.android.core
 
 import android.content.Context
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
 import okhttp3.MediaType.Companion.toMediaType
@@ -29,6 +31,9 @@ import site.resortpro.android.feature.walkin.WalkInRepository
 import site.resortpro.android.core.network.CheckoutApi
 import site.resortpro.android.core.network.checkoutClient
 import site.resortpro.android.feature.checkout.CheckoutRepository
+import site.resortpro.android.feature.checkout.CheckoutCredentials
+import site.resortpro.android.feature.checkout.CheckoutReconciler
+import site.resortpro.android.feature.checkout.sameCheckoutIdentity
 
 class AppContainer(context: Context) {
     private val json = Json {
@@ -74,14 +79,24 @@ class AppContainer(context: Context) {
         .create(AuthApi::class.java)
 
     // Checkout must never be replayed by OkHttp, redirects or the authenticator.
+    private val checkoutTransport = checkoutClient(refreshClient)
     private val checkoutApi = Retrofit.Builder()
         .baseUrl(baseUrl)
-        .client(checkoutClient(authenticatedClient))
+        .client(checkoutTransport)
         .addConverterFactory(json.asConverterFactory("application/json".toMediaType()))
         .build()
         .create(CheckoutApi::class.java)
 
-    val checkoutRepository = CheckoutRepository(checkoutApi, json)
+    val checkoutRepository = CheckoutRepository(checkoutApi, json, object : CheckoutCredentials {
+        override fun accessToken(): String? = sessionStore.accessToken()
+        override suspend fun refresh(failedToken: String): String? = withContext(Dispatchers.IO) {
+            // Fail closed if another login changed the session during this request.
+            if (sessionStore.accessToken() != failedToken) return@withContext null
+            refreshCoordinator.refreshToken(failedToken, checkoutTransport)?.takeIf {
+                sessionStore.accessToken() == it && sameCheckoutIdentity(failedToken, it)
+            }
+        }
+    })
 
     val authRepository = AuthRepository(
         api = authApi,
@@ -104,6 +119,7 @@ class AppContainer(context: Context) {
     )
 
     val guestsRepository = GuestsRepository(authApi)
+    val checkoutReconciler = CheckoutReconciler(guestsRepository::booking)
 
     val housekeepingRepository = HousekeepingRepository(
         api = authApi,

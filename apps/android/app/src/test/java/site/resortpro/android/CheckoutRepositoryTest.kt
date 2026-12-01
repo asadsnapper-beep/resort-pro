@@ -8,6 +8,8 @@ import kotlinx.serialization.json.Json
 import okhttp3.Authenticator
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.SocketPolicy
@@ -20,6 +22,7 @@ import retrofit2.converter.kotlinx.serialization.asConverterFactory
 import site.resortpro.android.core.network.CheckoutApi
 import site.resortpro.android.core.network.checkoutClient
 import site.resortpro.android.feature.checkout.CheckoutRepository
+import site.resortpro.android.feature.checkout.CheckoutCredentials
 import site.resortpro.android.feature.checkout.CheckoutResult
 import site.resortpro.android.feature.checkout.CheckoutValidation
 import site.resortpro.android.feature.checkout.validateCheckout
@@ -28,6 +31,16 @@ class CheckoutRepositoryTest {
     private val server = MockWebServer()
     private val json = Json { ignoreUnknownKeys = true; explicitNulls = false; encodeDefaults = true }
     private lateinit var repository: CheckoutRepository
+    private val credentials = object : CheckoutCredentials {
+        var token: String? = "old-token"
+        var refreshCalls = 0
+        var refreshAction: (String) -> String? = { null }
+        override fun accessToken(): String? = token
+        override suspend fun refresh(failedToken: String): String? {
+            refreshCalls++
+            return refreshAction(failedToken).also { token = it }
+        }
+    }
 
     @Before fun setup() {
         server.start()
@@ -39,7 +52,7 @@ class CheckoutRepositoryTest {
             .client(checkoutClient(base))
             .addConverterFactory(json.asConverterFactory("application/json".toMediaType()))
             .build().create(CheckoutApi::class.java)
-        repository = CheckoutRepository(api, json)
+        repository = CheckoutRepository(api, json, credentials)
     }
 
     @After fun tearDown() { server.shutdown() }
@@ -84,12 +97,89 @@ class CheckoutRepositoryTest {
         assertEquals(1, server.requestCount)
     }
 
-    @Test fun forbiddenAndUnauthorizedDoNotReplay() = runBlocking {
-        for (code in listOf(401, 403)) {
-            server.enqueue(MockResponse().setResponseCode(code))
-            assertEquals(CheckoutResult.NotAllowed, submit())
+    @Test fun forbiddenDoesNotRefreshOrReplay() = runBlocking {
+        server.enqueue(MockResponse().setResponseCode(403))
+        assertEquals(CheckoutResult.NotAllowed, submit())
+        assertEquals(1, server.requestCount)
+        assertEquals(0, credentials.refreshCalls)
+    }
+
+    @Test fun unauthorizedRefreshesAndResendsExactlyOnce() = runBlocking {
+        server.enqueue(MockResponse().setResponseCode(401))
+        server.enqueue(MockResponse().setResponseCode(200).setBody("fresh-token"))
+        server.enqueue(success(0))
+        credentials.refreshAction = { failed ->
+            assertEquals("old-token", failed)
+            val refresh = Request.Builder().url(server.url("/api/auth/refresh")).post("{}".toRequestBody()).build()
+            checkoutClient(OkHttpClient()).newCall(refresh).execute().use { if (it.isSuccessful) it.body.string() else null }
         }
+        assertTrue(submit() is CheckoutResult.Success)
+        assertEquals(1, credentials.refreshCalls)
+        assertEquals(3, server.requestCount)
+        val first = server.takeRequest()
+        val refresh = server.takeRequest()
+        val second = server.takeRequest()
+        assertEquals("/api/auth/refresh", refresh.path)
+        assertEquals("/api/bookings/booking-1/check-out", first.path)
+        assertEquals(first.path, second.path)
+        assertEquals("PATCH", second.method)
+        assertEquals("Bearer old-token", first.getHeader("Authorization"))
+        assertEquals("Bearer fresh-token", second.getHeader("Authorization"))
+        assertEquals(first.body.readUtf8(), second.body.readUtf8())
+    }
+
+    @Test fun failedRefreshReturnsSessionExpiredWithoutResend() = runBlocking {
+        server.enqueue(MockResponse().setResponseCode(401))
+        server.enqueue(MockResponse().setResponseCode(401))
+        credentials.refreshAction = {
+            val refresh = Request.Builder().url(server.url("/api/auth/refresh")).post("{}".toRequestBody()).build()
+            checkoutClient(OkHttpClient()).newCall(refresh).execute().use { if (it.isSuccessful) it.body.string() else null }
+        }
+        assertEquals(CheckoutResult.SessionExpired, submit())
+        assertEquals(1, credentials.refreshCalls)
         assertEquals(2, server.requestCount)
+        assertEquals("/api/bookings/booking-1/check-out", server.takeRequest().path)
+        assertEquals("/api/auth/refresh", server.takeRequest().path)
+    }
+
+    @Test fun retryableRefreshFailureDoesNotReplayRefreshOrCheckout() = runBlocking {
+        server.enqueue(MockResponse().setResponseCode(401))
+        server.enqueue(MockResponse().setResponseCode(503).setHeader("Retry-After", "0"))
+        server.enqueue(success(0))
+        credentials.refreshAction = {
+            val refresh = Request.Builder().url(server.url("/api/auth/refresh")).post("{}".toRequestBody()).build()
+            checkoutClient(OkHttpClient()).newCall(refresh).execute().use { if (it.isSuccessful) it.body.string() else null }
+        }
+        assertEquals(CheckoutResult.SessionExpired, submit())
+        assertEquals(1, credentials.refreshCalls)
+        assertEquals(2, server.requestCount)
+        assertEquals("/api/bookings/booking-1/check-out", server.takeRequest().path)
+        assertEquals("/api/auth/refresh", server.takeRequest().path)
+    }
+
+    @Test fun repeated401DoesNotRefreshOrResendAgain() = runBlocking {
+        server.enqueue(MockResponse().setResponseCode(401))
+        server.enqueue(MockResponse().setResponseCode(401))
+        credentials.refreshAction = { "fresh-token" }
+        assertEquals(CheckoutResult.SessionExpired, submit())
+        assertEquals(1, credentials.refreshCalls)
+        assertEquals(2, server.requestCount)
+    }
+
+    @Test fun timeoutAfterResendIsUncertainAndNeverResendsAgain() = runBlocking {
+        server.enqueue(MockResponse().setResponseCode(401))
+        server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE))
+        credentials.refreshAction = { "fresh-token" }
+        assertEquals(CheckoutResult.Uncertain, submit())
+        assertEquals(1, credentials.refreshCalls)
+        assertEquals(2, server.requestCount)
+    }
+
+    @Test fun missingSessionDoesNotSend() = runBlocking {
+        credentials.token = null
+        assertEquals(CheckoutResult.SessionExpired, submit())
+        assertEquals(0, server.requestCount)
+        assertEquals(0, credentials.refreshCalls)
     }
 
     @Test fun badRequestIncludesMessage() = runBlocking {
@@ -131,7 +221,7 @@ class CheckoutRepositoryTest {
             .client(checkoutClient(noDns))
             .addConverterFactory(json.asConverterFactory("application/json".toMediaType()))
             .build().create(CheckoutApi::class.java)
-        val result = CheckoutRepository(api, json).checkOut("booking-1", "0", "CASH", BigDecimal("120"), "USD")
+        val result = CheckoutRepository(api, json, credentials).checkOut("booking-1", "0", "CASH", BigDecimal("120"), "USD")
         assertTrue(result is CheckoutResult.Failed && !result.mayHaveCommitted)
         assertEquals(0, server.requestCount)
     }
