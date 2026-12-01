@@ -81,6 +81,10 @@
     <string name="fd_title">Arrivals &amp; departures</string>
     <string name="fd_date">Resort date: %1$s</string>
     <string name="fd_arrivals">Arrivals</string>
+    <string name="fd_in_house">In-house</string>
+    <string name="fd_empty_in_house">No guests in house</string>
+    <string name="fd_inhouse_unavailable">In-house bookings are unavailable. Try refreshing.</string>
+    <string name="fd_checkout_date">Check-out: %1$s</string>
     <string name="fd_departures">Departures</string>
     <string name="fd_pending_arrivals">Still to check in</string>
     <string name="fd_pending_departures">Still to check out</string>

@@ -33,6 +33,7 @@ data class FrontDeskToday(
     val departures: FrontDeskList,
     val roomStats: FrontDeskRoomStats? = null,
     val totalGuests: Int? = null,
+    val inHouse: FrontDeskList? = null,
 )
 
 sealed interface FrontDeskLoad {

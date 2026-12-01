@@ -50,6 +50,7 @@ import site.resortpro.android.R
 import site.resortpro.android.feature.auth.RolePolicy
 import site.resortpro.android.feature.frontdesk.FrontDeskBooking
 import site.resortpro.android.feature.frontdesk.FrontDeskError
+import site.resortpro.android.feature.frontdesk.FrontDeskState
 import site.resortpro.android.feature.frontdesk.FrontDeskTab
 import site.resortpro.android.feature.frontdesk.FrontDeskViewModel
 import site.resortpro.android.feature.frontdesk.filterFrontDeskBookings
@@ -76,11 +77,28 @@ fun FrontDeskScreen(
     if (!RolePolicy.canViewFrontDesk(role)) return
     val state by viewModel.state.collectAsStateWithLifecycle()
     LaunchedEffect(viewModel) { viewModel.load() }
+    FrontDeskContent(state, role, onBack, onOpenBooking, onRetry = viewModel::load,
+        onSelectTab = { tab -> viewModel.select(tab); onTabSelected(tab) })
+}
+
+@Composable
+internal fun FrontDeskContent(
+    state: FrontDeskState,
+    role: String,
+    onBack: () -> Unit,
+    onOpenBooking: ((String) -> Unit)?,
+    onRetry: () -> Unit,
+    onSelectTab: (FrontDeskTab) -> Unit,
+) {
+    if (!RolePolicy.canViewFrontDesk(role)) return
     var searching by rememberSaveable { mutableStateOf(false) }
     var query by rememberSaveable { mutableStateOf("") }
     val current = state.data
-    val bookings = if (state.tab == FrontDeskTab.ARRIVALS) current?.arrivals?.bookings
-        else current?.departures?.bookings
+    val bookings = when (state.tab) {
+        FrontDeskTab.ARRIVALS -> current?.arrivals?.bookings
+        FrontDeskTab.IN_HOUSE -> current?.inHouse?.bookings
+        FrontDeskTab.DEPARTURES -> current?.departures?.bookings
+    }
     val shown = bookings?.let { filterFrontDeskBookings(it, query) }
 
     Scaffold(
@@ -128,8 +146,9 @@ fun FrontDeskScreen(
                 FrontDeskTabs(
                     selected = state.tab,
                     arrivals = current?.arrivals?.bookings?.size,
+                    inHouse = current?.inHouse?.bookings?.size,
                     departures = current?.departures?.bookings?.size,
-                    onSelect = { tab -> viewModel.select(tab); onTabSelected(tab) },
+                    onSelect = onSelectTab,
                 )
                 if (current != null) {
                     Text(
@@ -168,16 +187,24 @@ fun FrontDeskScreen(
                 Card(Modifier.fillMaxWidth().padding(top = ResortSpacing.Space16)) {
                     Column(Modifier.padding(ResortSpacing.Space16)) {
                         Text(text)
-                        TextButton(onClick = viewModel::load, enabled = !state.loading) {
+                        TextButton(onClick = onRetry, enabled = !state.loading) {
                             Text(stringResource(R.string.action_try_again))
                         }
                     }
                 }
             }
+            if (current != null && state.tab == FrontDeskTab.IN_HOUSE && current.inHouse == null) item {
+                Text(stringResource(R.string.fd_inhouse_unavailable), modifier = Modifier.padding(top = ResortSpacing.Space20))
+                TextButton(onClick = onRetry, enabled = !state.loading) { Text(stringResource(R.string.action_try_again)) }
+            }
             if (shown != null) {
                 item {
                     val heading = stringResource(
-                        if (state.tab == FrontDeskTab.ARRIVALS) R.string.fd_pending_arrivals else R.string.fd_pending_departures,
+                        when (state.tab) {
+                            FrontDeskTab.ARRIVALS -> R.string.fd_pending_arrivals
+                            FrontDeskTab.IN_HOUSE -> R.string.fd_in_house
+                            FrontDeskTab.DEPARTURES -> R.string.fd_pending_departures
+                        },
                     )
                     Text(
                         stringResource(R.string.fd_section_count, heading, shown.size),
@@ -192,8 +219,11 @@ fun FrontDeskScreen(
                         Text(
                             stringResource(
                                 if (query.isNotBlank()) R.string.fd_empty_search
-                                else if (state.tab == FrontDeskTab.ARRIVALS) R.string.fd_empty_arrivals
-                                else R.string.fd_empty_departures,
+                                else when (state.tab) {
+                                    FrontDeskTab.ARRIVALS -> R.string.fd_empty_arrivals
+                                    FrontDeskTab.IN_HOUSE -> R.string.fd_empty_in_house
+                                    FrontDeskTab.DEPARTURES -> R.string.fd_empty_departures
+                                },
                             ),
                             modifier = Modifier.fillMaxWidth().padding(ResortSpacing.Space16),
                         )
@@ -203,6 +233,7 @@ fun FrontDeskScreen(
                     FrontDeskRow(
                         booking, first = index == 0, last = index == shown.lastIndex,
                         onOpenBooking = onOpenBooking.takeIf { RolePolicy.canViewGuests(role) },
+                        showCheckOut = state.tab == FrontDeskTab.IN_HOUSE,
                     )
                 }
             }
@@ -212,16 +243,20 @@ fun FrontDeskScreen(
 }
 
 @Composable
-private fun FrontDeskTabs(selected: FrontDeskTab, arrivals: Int?, departures: Int?, onSelect: (FrontDeskTab) -> Unit) {
+private fun FrontDeskTabs(selected: FrontDeskTab, arrivals: Int?, inHouse: Int?, departures: Int?, onSelect: (FrontDeskTab) -> Unit) {
     val shape = MaterialTheme.shapes.medium
     Row(
         modifier = Modifier.fillMaxWidth().padding(top = ResortSpacing.Space12)
             .clip(shape).background(MaterialTheme.colorScheme.surfaceVariant)
             .selectableGroup().padding(ResortSpacing.Space4),
     ) {
-        listOf(FrontDeskTab.ARRIVALS to arrivals, FrontDeskTab.DEPARTURES to departures).forEach { (tab, count) ->
+        listOf(FrontDeskTab.ARRIVALS to arrivals, FrontDeskTab.IN_HOUSE to inHouse, FrontDeskTab.DEPARTURES to departures).forEach { (tab, count) ->
             val isSelected = tab == selected
-            val title = stringResource(if (tab == FrontDeskTab.ARRIVALS) R.string.fd_arrivals else R.string.fd_departures)
+            val title = stringResource(when (tab) {
+                FrontDeskTab.ARRIVALS -> R.string.fd_arrivals
+                FrontDeskTab.IN_HOUSE -> R.string.fd_in_house
+                FrontDeskTab.DEPARTURES -> R.string.fd_departures
+            })
             Box(
                 modifier = Modifier.weight(1f).heightIn(min = FrontDeskDimensions.tabHeight)
                     .clip(shape)
@@ -231,7 +266,8 @@ private fun FrontDeskTabs(selected: FrontDeskTab, arrivals: Int?, departures: In
             ) {
                 Text(
                     if (count == null) title else stringResource(R.string.fd_tab_count, title, count),
-                    style = MaterialTheme.typography.labelLarge,
+                    style = MaterialTheme.typography.labelMedium,
+                    maxLines = 1,
                     color = if (isSelected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
@@ -244,6 +280,7 @@ internal fun FrontDeskRow(
     booking: FrontDeskBooking,
     first: Boolean,
     last: Boolean,
+    showCheckOut: Boolean = false,
     onOpenBooking: ((String) -> Unit)?,
 ) {
     val canOpen = onOpenBooking != null && booking.id.isNotBlank()
@@ -280,6 +317,9 @@ internal fun FrontDeskRow(
                     val detail = listOfNotNull(booking.room?.name?.takeIf { it.isNotBlank() }, nights).joinToString(" · ")
                     if (detail.isNotBlank()) {
                         Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    if (showCheckOut) booking.checkOut?.take(10)?.takeIf { it.isNotBlank() }?.let {
+                        Text(stringResource(R.string.fd_checkout_date, it), style = MaterialTheme.typography.bodySmall)
                     }
                     if (canOpen) Text(actionLabel, style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.primary)

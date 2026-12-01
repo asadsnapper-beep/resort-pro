@@ -84,6 +84,10 @@
     <string name="fd_title">আগমন ও প্রস্থান</string>
     <string name="fd_date">রিসোর্টের তারিখ: %1$s</string>
     <string name="fd_arrivals">আগমন</string>
+    <string name="fd_in_house">অবস্থানরত</string>
+    <string name="fd_empty_in_house">বর্তমানে কোনো অতিথি অবস্থান করছেন না</string>
+    <string name="fd_inhouse_unavailable">অবস্থানরত অতিথিদের বুকিং পাওয়া যায়নি। আবার হালনাগাদ করুন।</string>
+    <string name="fd_checkout_date">চেক-আউট: %1$s</string>
     <string name="fd_departures">প্রস্থান</string>
     <string name="fd_pending_arrivals">চেক-ইন বাকি</string>
     <string name="fd_pending_departures">চেক-আউট বাকি</string>

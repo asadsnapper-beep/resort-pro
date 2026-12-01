@@ -10,7 +10,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
-enum class FrontDeskTab { ARRIVALS, DEPARTURES }
+enum class FrontDeskTab { ARRIVALS, IN_HOUSE, DEPARTURES }
 enum class FrontDeskError { OFFLINE, ACCESS, FAILED }
 
 data class FrontDeskState(

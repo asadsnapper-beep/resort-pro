@@ -25,6 +25,19 @@ class FrontDeskModelsTest {
         assertTrue(data.departures.bookings.isEmpty())
     }
 
+    @Test fun mapsInHouseBookingAndTreatsMissingAsUnavailable() {
+        val payload = """{"success":true,"data":{"date":"2026-12-01","arrivals":{"bookings":[]},"departures":{"bookings":[]},"inHouse":{"count":1,"bookings":[{"id":"b3","status":"CHECKED_IN","checkOut":"2026-12-02T00:00:00.000Z","guest":{"firstName":"Test","lastName":"Guest 3"},"room":{"number":"201","name":"Ocean View"}}]}}}"""
+        val data = requireNotNull(json.decodeFromString<ApiEnvelope<FrontDeskToday>>(payload).data)
+        val booking = requireNotNull(data.inHouse).bookings.single()
+        assertEquals("b3", booking.id)
+        assertEquals("CHECKED_IN", booking.status)
+        assertEquals("2026-12-02", booking.checkOut?.take(10))
+        assertEquals("Guest 3", booking.guest?.lastName)
+        assertEquals("201", booking.room?.number)
+        val older = """{"date":"2026-12-01","arrivals":{"bookings":[]},"departures":{"bookings":[]}}"""
+        assertEquals(null, json.decodeFromString<FrontDeskToday>(older).inHouse)
+    }
+
     @Test
     fun frontDeskRoleGateMatchesServer() {
         listOf("OWNER", "MANAGER", "RECEPTIONIST").forEach { assertTrue(RolePolicy.canViewFrontDesk(it)) }
