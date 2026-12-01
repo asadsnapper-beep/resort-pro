@@ -26,6 +26,9 @@ import site.resortpro.android.feature.housekeeping.HousekeepingRepository
 import site.resortpro.android.feature.housekeeping.HousekeepingSyncWorker
 import site.resortpro.android.feature.guests.GuestsRepository
 import site.resortpro.android.feature.walkin.WalkInRepository
+import site.resortpro.android.core.network.CheckoutApi
+import site.resortpro.android.core.network.checkoutClient
+import site.resortpro.android.feature.checkout.CheckoutRepository
 
 class AppContainer(context: Context) {
     private val json = Json {
@@ -69,6 +72,16 @@ class AppContainer(context: Context) {
         .addConverterFactory(json.asConverterFactory("application/json".toMediaType()))
         .build()
         .create(AuthApi::class.java)
+
+    // Checkout must never be replayed by OkHttp, redirects or the authenticator.
+    private val checkoutApi = Retrofit.Builder()
+        .baseUrl(baseUrl)
+        .client(checkoutClient(authenticatedClient))
+        .addConverterFactory(json.asConverterFactory("application/json".toMediaType()))
+        .build()
+        .create(CheckoutApi::class.java)
+
+    val checkoutRepository = CheckoutRepository(checkoutApi, json)
 
     val authRepository = AuthRepository(
         api = authApi,

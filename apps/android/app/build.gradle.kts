@@ -101,6 +101,8 @@ dependencies {
 
     testImplementation(libs.junit4)
     testImplementation(libs.androidx.room.testing)
+    testImplementation(platform(libs.okhttp.bom))
+    testImplementation(libs.okhttp.mockwebserver)
 
     ksp(libs.androidx.room.compiler)
 
