@@ -330,4 +330,21 @@
     <string name="walk_discard_body">আপনি যে অতিথির তথ্য লিখেছেন তা হারিয়ে যাবে।</string>
     <string name="walk_discard_keep">সম্পাদনা চালিয়ে যান</string>
     <string name="walk_discard_confirm">বাতিল করুন</string>
+    <string name="checkout_review_title">চেক-আউট পর্যালোচনা</string>
+    <string name="checkout_review_room">রুম %1$s · %2$s</string>
+    <string name="checkout_review_dates">%1$s থেকে %2$s</string>
+    <string name="checkout_review_collected">এখন আদায় করা টাকা</string>
+    <string name="checkout_review_amount_error">শূন্য থেকে বকেয়ার মধ্যে সর্বোচ্চ দুই দশমিকের অঙ্ক দিন।</string>
+    <string name="checkout_review_method">পরিশোধের মাধ্যম</string>
+    <string name="checkout_review_cash">নগদ</string>
+    <string name="checkout_review_card">কার্ড</string>
+    <string name="checkout_review_bank">ব্যাংক ট্রান্সফার</string>
+    <string name="checkout_review_remaining">চেক-আউটের পর বকেয়া: %1$s</string>
+    <string name="checkout_review_unpaid">অতিথির চেক-আউটের পর %1$s বকেয়া থাকবে।</string>
+    <string name="checkout_review_note">আগে টাকা আদায় করুন। এখানে শুধু হিসাব রাখা হয়; কার্ড থেকে টাকা কাটা হয় না।</string>
+    <string name="checkout_review_confirm">চেক-আউট নিশ্চিত করুন</string>
+    <string name="checkout_review_unavailable">বিল পাওয়া যায়নি বা পুরোনো। চেক-আউটের আগে হালনাগাদ করুন।</string>
+    <string name="checkout_review_discard_title">চেক-আউটের পরিবর্তন বাদ দেবেন?</string>
+    <string name="checkout_review_discard_body">আপনার দেওয়া পেমেন্টের তথ্য হারিয়ে যাবে।</string>
+    <string name="checkout_review_stub">শুধু পর্যালোচনা। নিশ্চিত করলে এখনো চেক-আউট সম্পন্ন হবে না।</string>
 </resources>

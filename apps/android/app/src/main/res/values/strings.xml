@@ -328,4 +328,21 @@
     <string name="walk_discard_body">The guest details you entered will be lost.</string>
     <string name="walk_discard_keep">Keep editing</string>
     <string name="walk_discard_confirm">Discard</string>
+    <string name="checkout_review_title">Review check-out</string>
+    <string name="checkout_review_room">Room %1$s · %2$s</string>
+    <string name="checkout_review_dates">%1$s to %2$s</string>
+    <string name="checkout_review_collected">Amount collected now</string>
+    <string name="checkout_review_amount_error">Enter an amount between zero and the balance due, with at most 2 decimal places.</string>
+    <string name="checkout_review_method">Payment method</string>
+    <string name="checkout_review_cash">Cash</string>
+    <string name="checkout_review_card">Card</string>
+    <string name="checkout_review_bank">Bank transfer</string>
+    <string name="checkout_review_remaining">Remaining after checkout: %1$s</string>
+    <string name="checkout_review_unpaid">Guest will check out with an unpaid balance of %1$s.</string>
+    <string name="checkout_review_note">Collect the money first. This records it; it does not charge a card.</string>
+    <string name="checkout_review_confirm">Confirm check-out</string>
+    <string name="checkout_review_unavailable">Bill unavailable or out of date. Refresh it before check-out.</string>
+    <string name="checkout_review_discard_title">Discard checkout changes?</string>
+    <string name="checkout_review_discard_body">The payment details you entered will be lost.</string>
+    <string name="checkout_review_stub">Review only. Confirm does not complete checkout yet.</string>
 </resources>
