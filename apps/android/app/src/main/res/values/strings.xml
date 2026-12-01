@@ -298,7 +298,12 @@
     <string name="shareholder_error">Could not load your investment summary</string>
     <string name="shareholder_retry">Try again</string>
     <string name="preview_role">Preview role: %1$s</string>
-    <string name="walkin_upload_in_progress">Check-in is complete. Uploading documents; please wait.</string>
+    <string name="walkin_upload_in_progress">Uploading ID document…</string>
+    <string name="walkin_document_saved">ID document saved</string>
+    <string name="walkin_document_not_saved">ID document not saved</string>
+    <string name="walkin_document_unreadable">Some photos could not be read. Follow your resort’s ID procedure.</string>
+    <string name="walkin_retry_photo">Retry the photo</string>
+    <string name="walkin_retry_photos">Retry %1$d photos</string>
     <string name="bill_open">View current bill</string>
     <string name="bill_title">Current bill</string>
     <string name="bill_live_note">Read-only estimate. Charges can change before checkout.</string>

@@ -300,7 +300,12 @@
     <string name="shareholder_error">বিনিয়োগের তথ্য আনা যায়নি</string>
     <string name="shareholder_retry">আবার চেষ্টা করুন</string>
     <string name="preview_role">প্রিভিউ ভূমিকা: %1$s</string>
-    <string name="walkin_upload_in_progress">চেক-ইন সম্পন্ন হয়েছে। ডকুমেন্ট আপলোড হচ্ছে; অনুগ্রহ করে অপেক্ষা করুন।</string>
+    <string name="walkin_upload_in_progress">পরিচয়পত্র আপলোড হচ্ছে…</string>
+    <string name="walkin_document_saved">পরিচয়পত্র সংরক্ষিত হয়েছে</string>
+    <string name="walkin_document_not_saved">পরিচয়পত্র সংরক্ষিত হয়নি</string>
+    <string name="walkin_document_unreadable">কিছু ছবি পড়া যায়নি। রিসোর্টের পরিচয়পত্র সংক্রান্ত নিয়ম অনুসরণ করুন।</string>
+    <string name="walkin_retry_photo">ছবিটি আবার আপলোড করুন</string>
+    <string name="walkin_retry_photos">%1$dটি ছবি আবার আপলোড করুন</string>
     <string name="bill_open">বর্তমান বিল দেখুন</string>
     <string name="bill_title">বর্তমান বিল</string>
     <string name="bill_live_note">শুধু দেখার জন্য। চেক-আউটের আগে বিল পরিবর্তন হতে পারে।</string>

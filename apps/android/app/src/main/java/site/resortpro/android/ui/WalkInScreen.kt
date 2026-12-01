@@ -27,6 +27,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
 import android.graphics.BitmapFactory
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -55,6 +56,8 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import site.resortpro.android.R
 import site.resortpro.android.BuildConfig
@@ -482,48 +485,46 @@ internal fun WalkInSuccessScreen(
                 modifier = Modifier.padding(top = 8.dp, bottom = 24.dp),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            // Said here rather than swallowed: the check-in worked, but someone
-            // has to know the ID is not on file, while the guest is still at
-            // the desk holding it.
-            state.documentNote?.let { note ->
-                Text(
-                    note,
+            val outcome = state.documentOutcome
+            when {
+                state.isUploadingDocuments -> Row(
                     modifier = Modifier.padding(bottom = 16.dp),
-                    style = MaterialTheme.typography.bodyMedium,
-                    // Green once they are all up: the same line said a moment
-                    // ago that they were not, so leaving it red would read as
-                    // a fresh failure.
-                    color = if (state.documents.isEmpty()) {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    } else {
-                        MaterialTheme.colorScheme.error
-                    },
-                )
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    CircularProgressIndicator(modifier = Modifier.size(18.dp).testTag("documentUploadProgress"), strokeWidth = 2.dp)
+                    Text(stringResource(R.string.walkin_upload_in_progress), style = MaterialTheme.typography.bodyMedium)
+                }
+                outcome != null && outcome.failed > 0 -> Column(
+                    modifier = Modifier.padding(bottom = 16.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Text(stringResource(R.string.walkin_document_not_saved), color = MaterialTheme.colorScheme.error)
+                    if (outcome.failed > outcome.pending.size) {
+                        Text(stringResource(R.string.walkin_document_unreadable), style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+                outcome != null && outcome.total > 0 -> Row(
+                    modifier = Modifier.padding(bottom = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(painterResource(R.drawable.ic_document_saved), contentDescription = null,
+                        modifier = Modifier.size(20.dp).testTag("documentSavedIcon"), tint = MaterialTheme.colorScheme.primary)
+                    Text(stringResource(R.string.walkin_document_saved), style = MaterialTheme.typography.bodyMedium)
+                }
             }
             // Only while there is something a retry could still send. The
             // photographs are on this phone and nowhere else, so this is the
             // last chance before the desk has to ask the guest again.
-            if (state.documents.isNotEmpty()) {
+            if (state.documents.isNotEmpty() && !state.isUploadingDocuments) {
                 OutlinedButton(
                     onClick = onRetryDocuments,
-                    enabled = !state.isUploadingDocuments,
                     modifier = Modifier.fillMaxWidth().height(50.dp).padding(bottom = 12.dp),
                 ) {
-                    if (state.isUploadingDocuments) {
-                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                    } else {
-                        Text(
-                            if (state.documents.size == 1) {
-                                "Retry the photo"
-                            } else {
-                                "Retry ${state.documents.size} photos"
-                            },
-                        )
-                    }
+                    Text(if (state.documents.size == 1) stringResource(R.string.walkin_retry_photo)
+                        else stringResource(R.string.walkin_retry_photos, state.documents.size))
                 }
-            }
-            if (state.isUploadingDocuments) {
-                Text(stringResource(R.string.walkin_upload_in_progress), style = MaterialTheme.typography.bodySmall)
             }
             Button(onClick = onAnother, enabled = !state.isUploadingDocuments, modifier = Modifier.fillMaxWidth().height(50.dp)) {
                 Text("Create another walk-in")

@@ -14,6 +14,7 @@ import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import org.junit.Assert.assertEquals
@@ -23,6 +24,7 @@ import org.junit.runner.RunWith
 import site.resortpro.android.core.network.RateQuoteDto
 import site.resortpro.android.core.network.WalkInBookingDto
 import site.resortpro.android.feature.walkin.CapturedDocument
+import site.resortpro.android.feature.walkin.DocumentUploadOutcome
 import site.resortpro.android.feature.walkin.WalkInUiState
 import site.resortpro.android.ui.WalkInQuoteCard
 import site.resortpro.android.ui.WalkInSuccessScreen
@@ -137,8 +139,61 @@ class WalkInConfirmationScreenTest {
         compose.setContent { ResortProTheme { WalkInSuccessScreen(state, {}, {}, {}) } }
         compose.onNodeWithText("Guest checked in").assertIsDisplayed()
         compose.onNodeWithText("SAMPLE-123").assertIsDisplayed()
-        compose.onNodeWithText("Check-in is complete. Uploading documents; please wait.").assertIsDisplayed()
+        compose.onNodeWithText("Uploading ID document…").assertIsDisplayed()
+        compose.onNodeWithTag("documentUploadProgress").assertIsDisplayed()
         compose.onNodeWithText("Create another walk-in").assertIsNotEnabled()
         compose.onNodeWithText("Back to dashboard").assertIsNotEnabled()
+    }
+
+    @Test fun savedDocumentShowsCheckAndBooking() {
+        val state = WalkInUiState(
+            createdBooking = WalkInBookingDto("b1", "g1", "SAMPLE-123", "CHECKED_IN", 120.0),
+            documentOutcome = DocumentUploadOutcome(total = 1),
+        )
+        compose.setContent { ResortProTheme { WalkInSuccessScreen(state, {}, {}, {}) } }
+        compose.onNodeWithText("Guest checked in").assertIsDisplayed()
+        compose.onNodeWithText("SAMPLE-123").assertIsDisplayed()
+        compose.onNodeWithText("ID document saved").assertIsDisplayed()
+        compose.onNodeWithTag("documentSavedIcon").assertIsDisplayed()
+        compose.onNodeWithText("ID document not saved").assertDoesNotExist()
+    }
+
+    @Test fun failedDocumentShowsRetryAndBooking() {
+        val doc = CapturedDocument("/sample/id.jpg", "NATIONAL_ID")
+        val state = WalkInUiState(
+            createdBooking = WalkInBookingDto("b1", "g1", "SAMPLE-123", "CHECKED_IN", 120.0),
+            documents = listOf(doc), documentOutcome = DocumentUploadOutcome(listOf(doc), failed = 1, total = 1),
+        )
+        var retries = 0
+        compose.setContent { ResortProTheme { WalkInSuccessScreen(state, {}, { retries++ }, {}) } }
+        compose.onNodeWithText("Guest checked in").assertIsDisplayed()
+        compose.onNodeWithText("SAMPLE-123").assertIsDisplayed()
+        compose.onNodeWithText("ID document not saved").assertIsDisplayed()
+        compose.onNodeWithText("ID document saved").assertDoesNotExist()
+        click("Retry the photo")
+        compose.runOnIdle { assertEquals(1, retries) }
+    }
+
+    @Test fun unreadableDocumentIsNotDescribedAsSavedOrRetryable() {
+        val state = WalkInUiState(
+            createdBooking = WalkInBookingDto("b1", "g1", "SAMPLE-123", "CHECKED_IN", 120.0),
+            documentOutcome = DocumentUploadOutcome(failed = 1, total = 1),
+        )
+        compose.setContent { ResortProTheme { WalkInSuccessScreen(state, {}, {}, {}) } }
+        compose.onNodeWithText("ID document not saved").assertIsDisplayed()
+        compose.onNodeWithText("Some photos could not be read.", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("Retry the photo").assertDoesNotExist()
+        compose.onNodeWithText("ID document saved").assertDoesNotExist()
+    }
+
+    @Test fun noDocumentShowsOnlyBooking() {
+        val state = WalkInUiState(createdBooking = WalkInBookingDto("b1", "g1", "SAMPLE-123", "CHECKED_IN", 120.0))
+        compose.setContent { ResortProTheme { WalkInSuccessScreen(state, {}, {}, {}) } }
+        compose.onNodeWithText("Guest checked in").assertIsDisplayed()
+        compose.onNodeWithText("SAMPLE-123").assertIsDisplayed()
+        compose.onNodeWithText("Uploading ID document…").assertDoesNotExist()
+        compose.onNodeWithText("ID document saved").assertDoesNotExist()
+        compose.onNodeWithText("ID document not saved").assertDoesNotExist()
+        compose.onNodeWithTag("documentSavedIcon").assertDoesNotExist()
     }
 }

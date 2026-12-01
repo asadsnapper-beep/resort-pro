@@ -55,8 +55,8 @@ data class WalkInUiState(
     /** Photographs waiting to go up with the booking, in the order taken. */
     val documents: List<CapturedDocument> = emptyList(),
     val documentType: String = GuestDocumentType.NATIONAL_ID,
-    /** Set only when the check-in worked but the photograph did not go up. */
-    val documentNote: String? = null,
+    /** Null until an attached document upload has completed. */
+    val documentOutcome: DocumentUploadOutcome? = null,
     /** A retry of the photographs is in flight. */
     val isUploadingDocuments: Boolean = false,
 ) {
@@ -328,18 +328,11 @@ class WalkInViewModel(
         val booking = current.createdBooking ?: return
         if (current.isUploadingDocuments || current.documents.isEmpty()) return
 
-        mutableState.update { it.copy(isUploadingDocuments = true, documentNote = null) }
+        mutableState.update { it.copy(isUploadingDocuments = true) }
         viewModelScope.launch {
             val outcome = attachDocuments(current.documents, booking)
             mutableState.update {
-                it.copy(
-                    isUploadingDocuments = false,
-                    documents = outcome.pending,
-                    // Guarded above on a non-empty list, so no note means every
-                    // one of them landed — worth saying, since the previous
-                    // line said they had not.
-                    documentNote = outcome.note ?: "Documents uploaded.",
-                )
+                if (it.createdBooking?.id != booking.id) it else it.withDocumentOutcome(outcome)
             }
         }
     }
@@ -396,11 +389,7 @@ class WalkInViewModel(
                     if (current.documents.isNotEmpty()) {
                         val outcome = attachDocuments(current.documents, booking)
                         mutableState.update {
-                            if (it.createdBooking?.id != booking.id) it else it.copy(
-                                isUploadingDocuments = false,
-                                documents = outcome.pending,
-                                documentNote = outcome.note,
-                            )
+                            if (it.createdBooking?.id != booking.id) it else it.withDocumentOutcome(outcome)
                         }
                     }
                 }
@@ -477,8 +466,23 @@ internal fun WalkInUiState.withConfirmedBooking(booking: WalkInBookingDto): Walk
         isSubmitting = false,
         createdBooking = booking,
         isUploadingDocuments = documents.isNotEmpty(),
-        documentNote = null,
+        documentOutcome = null,
     )
+
+/** Preserve earlier unreadable documents when retrying other, still-pending images. */
+internal fun WalkInUiState.withDocumentOutcome(outcome: DocumentUploadOutcome): WalkInUiState {
+    val previousPermanentFailures = documentOutcome?.let {
+        (it.failed - it.pending.size).coerceAtLeast(0)
+    } ?: 0
+    return copy(
+        isUploadingDocuments = false,
+        documents = outcome.pending,
+        documentOutcome = outcome.copy(
+            failed = outcome.failed + previousPermanentFailures,
+            total = outcome.total + previousPermanentFailures,
+        ),
+    )
+}
 
 /** Resolve both dates from the same instant; missing or invalid IDs use the device zone. */
 internal fun initialWalkInState(
