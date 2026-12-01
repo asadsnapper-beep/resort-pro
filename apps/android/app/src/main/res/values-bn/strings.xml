@@ -347,4 +347,17 @@
     <string name="checkout_review_discard_title">চেক-আউটের পরিবর্তন বাদ দেবেন?</string>
     <string name="checkout_review_discard_body">আপনার দেওয়া পেমেন্টের তথ্য হারিয়ে যাবে।</string>
     <string name="checkout_review_stub">শুধু পর্যালোচনা। নিশ্চিত করলে এখনো চেক-আউট সম্পন্ন হবে না।</string>
+    <string name="checkout_open">চেক-আউট</string>
+    <string name="checkout_loading">চেক-আউটের তথ্য আসছে…</string>
+    <string name="checkout_submitting">চেক-আউট হচ্ছে…</string>
+    <string name="checkout_success">চেক-আউট সম্পন্ন</string>
+    <string name="checkout_recorded">নথিভুক্ত: %1$s · %2$s</string>
+    <string name="checkout_room_cleaning">রুম %1$s পরিষ্কারের জন্য পাঠানো হয়েছে।</string>
+    <string name="checkout_done">সম্পন্ন</string>
+    <string name="checkout_open_booking">বুকিং দেখুন</string>
+    <string name="checkout_confirmed_after_problem">সংযোগের সমস্যার পর চেক-আউট নিশ্চিত হয়েছে। পেমেন্ট যাচাই করতে বিল দেখুন।</string>
+    <string name="checkout_unknown">ফল নিশ্চিত করা যায়নি। আবার চেষ্টা করার আগে বুকিং যাচাই করুন।</string>
+    <string name="checkout_session_expired">সেশনের মেয়াদ শেষ — আবার লগইন করুন।</string>
+    <string name="checkout_session_refreshed">সেশন হালনাগাদ হয়েছে। আবার চেষ্টা করার আগে বুকিং খুলে বর্তমান বিল দেখুন।</string>
+    <string name="checkout_not_allowed">এই অতিথির চেক-আউট করার অনুমতি আপনার নেই।</string>
 </resources>

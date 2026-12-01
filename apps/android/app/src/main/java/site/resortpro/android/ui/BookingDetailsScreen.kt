@@ -83,7 +83,7 @@ internal fun BookingDetailsContent(
                         Text(stringResource(R.string.booking_final_bill_note), style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                     } }
-                    if (showPayment && booking.status == "CHECKED_IN" && onOpenBill != null) item {
+                    if (showPayment && booking.status in setOf("CHECKED_IN", "CHECKED_OUT") && onOpenBill != null) item {
                         Button(onClick = { onOpenBill(booking.id) }, modifier = Modifier.fillMaxWidth()) {
                             Text(stringResource(R.string.bill_open))
                         }

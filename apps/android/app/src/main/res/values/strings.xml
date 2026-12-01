@@ -345,4 +345,17 @@
     <string name="checkout_review_discard_title">Discard checkout changes?</string>
     <string name="checkout_review_discard_body">The payment details you entered will be lost.</string>
     <string name="checkout_review_stub">Review only. Confirm does not complete checkout yet.</string>
+    <string name="checkout_open">Check out</string>
+    <string name="checkout_loading">Loading checkout…</string>
+    <string name="checkout_submitting">Checking out…</string>
+    <string name="checkout_success">Checked out</string>
+    <string name="checkout_recorded">Recorded: %1$s · %2$s</string>
+    <string name="checkout_room_cleaning">Room %1$s sent to cleaning.</string>
+    <string name="checkout_done">Done</string>
+    <string name="checkout_open_booking">Open booking</string>
+    <string name="checkout_confirmed_after_problem">Checkout confirmed after a connection problem. Check the bill to verify payment.</string>
+    <string name="checkout_unknown">We could not confirm the result. Check the booking before trying again.</string>
+    <string name="checkout_session_expired">Session expired — log in again.</string>
+    <string name="checkout_session_refreshed">Session refreshed. Open the booking and review the current bill before trying again.</string>
+    <string name="checkout_not_allowed">You do not have permission to check out this guest.</string>
 </resources>

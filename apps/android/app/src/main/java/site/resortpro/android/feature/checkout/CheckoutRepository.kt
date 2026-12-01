@@ -34,6 +34,7 @@ sealed interface CheckoutResult {
     /** A server 409, not proof of the booking status: reconcile before showing a final result. */
     data class AlreadyCheckedOut(val message: String?) : CheckoutResult
     data object SessionExpired : CheckoutResult
+    data object SessionRefreshed : CheckoutResult
     data object NotAllowed : CheckoutResult
     data class NotCheckedIn(val message: String) : CheckoutResult
     data object Uncertain : CheckoutResult
@@ -53,23 +54,22 @@ class CheckoutRepository(private val api: CheckoutApi, private val json: Json, p
         if (bookingId.isBlank() || currency.isBlank()) return CheckoutResult.NotCheckedIn("Booking and bill currency are required")
         validation as CheckoutValidation.Valid
         val token = credentials.accessToken()?.takeIf { it.isNotBlank() } ?: return CheckoutResult.SessionExpired
-        var attempt = CheckoutAttempt()
+        val attempt = CheckoutAttempt()
         return try {
             val request = CheckoutRequest(validation.amount.toDouble(), validation.method.name)
-            var response = api.checkOut(bookingId, request, "Bearer $token", attempt)
+            val response = api.checkOut(bookingId, request, "Bearer $token", attempt)
             if (response.code() == 401) {
                 // This route's 401 is produced by its pre-handler, before any checkout work.
                 response.errorBody()?.close()
-                val refreshed = try {
+                try {
                     credentials.refresh(token)?.takeIf { it.isNotBlank() }
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (_: Exception) {
                     null
                 } ?: return CheckoutResult.SessionExpired
-                // The first response proves no checkout took place; all other results must not replay.
-                attempt = CheckoutAttempt()
-                response = api.checkOut(bookingId, request, "Bearer $refreshed", attempt)
+                // Even a confirmed pre-handler 401 is never replayed automatically.
+                return CheckoutResult.SessionRefreshed
             }
             if (response.isSuccessful) {
                 val data = response.body()?.takeIf { it.success }?.data

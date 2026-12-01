@@ -11,20 +11,22 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import site.resortpro.android.BuildConfig
+import site.resortpro.android.core.network.BookingDetailsDto
 import site.resortpro.android.R
 import site.resortpro.android.feature.auth.RolePolicy
 import site.resortpro.android.feature.guests.BillState
 import site.resortpro.android.feature.guests.BillViewModel
 
 @Composable
-fun BillScreen(viewModel: BillViewModel, role: String, onBack: () -> Unit) {
+fun BillScreen(viewModel: BillViewModel, role: String, onBack: () -> Unit, booking: BookingDetailsDto? = null, onOpenCheckout: (() -> Unit)? = null) {
     if (!RolePolicy.canViewGuests(role)) return
     val state by viewModel.state.collectAsStateWithLifecycle()
-    BillContent(state, onBack, viewModel::retry)
+    BillContent(state, onBack, viewModel::retry, role, booking, onOpenCheckout)
 }
 
 @Composable
-internal fun BillContent(state: BillState, onBack: () -> Unit, onRetry: () -> Unit) {
+internal fun BillContent(state: BillState, onBack: () -> Unit, onRetry: () -> Unit, role: String = "", booking: BookingDetailsDto? = null, onOpenCheckout: (() -> Unit)? = null) {
     Scaffold(Modifier.statusBarsPadding()) { padding ->
         LazyColumn(Modifier.fillMaxSize().padding(padding).testTag("billList"), contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
             item {
@@ -74,7 +76,13 @@ internal fun BillContent(state: BillState, onBack: () -> Unit, onRetry: () -> Un
                             bill.warnings.forEach { warning -> BillRow(warning.description, money(warning.amount)) }
                         }
                     }
-                    item { Text(stringResource(R.string.bill_no_checkout), style = MaterialTheme.typography.bodySmall) }
+                    val checkoutAvailable = !BuildConfig.OFFLINE_UI_PREVIEW && onOpenCheckout != null && booking != null &&
+                        RolePolicy.canCheckOut(role, booking.id, booking.status, state, billIsStale = false)
+                    if (checkoutAvailable) item {
+                        Button(onClick = { onOpenCheckout?.invoke() }, modifier = Modifier.fillMaxWidth().testTag("openCheckout")) {
+                            Text(stringResource(R.string.checkout_open))
+                        }
+                    } else if (onOpenCheckout == null) item { Text(stringResource(R.string.bill_no_checkout), style = MaterialTheme.typography.bodySmall) }
                 }
             }
         }

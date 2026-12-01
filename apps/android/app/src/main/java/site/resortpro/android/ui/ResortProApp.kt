@@ -28,6 +28,8 @@ import androidx.compose.ui.res.stringResource
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -48,6 +50,11 @@ import site.resortpro.android.feature.guests.BillViewModel
 import site.resortpro.android.feature.housekeeping.HousekeepingViewModel
 import site.resortpro.android.feature.rooms.RoomsViewModel
 import site.resortpro.android.feature.walkin.WalkInViewModel
+import site.resortpro.android.feature.checkout.CheckoutReviewViewModel
+import site.resortpro.android.feature.checkout.CheckoutActions
+import site.resortpro.android.feature.checkout.CheckoutResult
+import site.resortpro.android.feature.checkout.CheckoutReconciliation
+import java.math.BigDecimal
 import site.resortpro.android.ui.components.LoadingScreen
 
 private object Route {
@@ -59,6 +66,7 @@ private object Route {
     const val GUEST_DETAILS = "guest/{guestId}"
     const val BOOKING_DETAILS = "booking/{bookingId}"
     const val BILL = "bill/{bookingId}"
+    const val CHECKOUT_REVIEW = "checkout-review/{bookingId}"
     const val PREVIEW_CHECKOUT = "preview-checkout/{bookingId}"
     const val PREVIEW_ANALYTICS = "preview-analytics"
     const val HOUSEKEEPING = "housekeeping"
@@ -271,7 +279,54 @@ fun ResortProApp(viewModel: AuthViewModel, container: AppContainer, activity: Fr
                         if (!RolePolicy.canViewGuests(session.user.role)) { navController.popBackStack(); return@composable }
                         val id = entry.arguments?.getString("bookingId") ?: return@composable
                         val model: BillViewModel = viewModel(factory = BillViewModel.Factory(container.guestsRepository, id))
-                        BillScreen(model, session.user.role, navController::navigateUp)
+                        val parent = remember(entry) { runCatching { navController.getBackStackEntry(Route.BOOKING_DETAILS) }.getOrNull() }
+                        val bookingModel: BookingDetailsViewModel? = parent?.let {
+                            viewModel(viewModelStoreOwner = it, factory = BookingDetailsViewModel.Factory(container.guestsRepository, id))
+                        }
+                        val bookingState = bookingModel?.state?.collectAsStateWithLifecycle()?.value
+                        BillScreen(model, session.user.role, navController::navigateUp,
+                            booking = bookingState?.booking?.takeIf { bookingState.loading.not() && bookingState.error == null },
+                            onOpenCheckout = if (!BuildConfig.OFFLINE_UI_PREVIEW) { { navController.navigate("checkout-review/${Uri.encode(id)}"); Unit } } else null)
+                    }
+                    composable(Route.CHECKOUT_REVIEW) { entry ->
+                        if (BuildConfig.OFFLINE_UI_PREVIEW || !RolePolicy.canViewGuests(session.user.role)) { navController.popBackStack(); return@composable }
+                        val id = entry.arguments?.getString("bookingId") ?: return@composable
+                        // Re-read both booking and bill; do not trust a possibly old details screen.
+                        val bookingModel: BookingDetailsViewModel = viewModel(factory = BookingDetailsViewModel.Factory(container.guestsRepository, id))
+                        val billModel: BillViewModel = viewModel(factory = BillViewModel.Factory(container.guestsRepository, id))
+                        val bookingState by bookingModel.state.collectAsStateWithLifecycle()
+                        val billState by billModel.state.collectAsStateWithLifecycle()
+                        val booking = bookingState.booking
+                        if (bookingState.loading || billState.loading) {
+                            LoadingScreen(stringResource(R.string.checkout_loading))
+                        } else if (booking == null || bookingState.error != null || !RolePolicy.canCheckOut(session.user.role, id, booking.status, billState, billIsStale = false)) {
+                            Column(Modifier.padding(20.dp)) {
+                                Text(stringResource(R.string.checkout_review_unavailable))
+                                androidx.compose.material3.TextButton(onClick = navController::navigateUp) { Text(stringResource(R.string.action_back)) }
+                            }
+                        } else {
+                            val review: CheckoutReviewViewModel = viewModel(factory = object : ViewModelProvider.Factory {
+                                @Suppress("UNCHECKED_CAST")
+                                override fun <T : ViewModel> create(modelClass: Class<T>): T {
+                                    require(modelClass.isAssignableFrom(CheckoutReviewViewModel::class.java))
+                                    return CheckoutReviewViewModel(booking, session.user.role, billState, false, object : CheckoutActions {
+                                        override suspend fun submit(bookingId: String, amount: String, method: String, balance: BigDecimal, currency: String): CheckoutResult =
+                                            container.checkoutRepository.checkOut(bookingId, amount, method, balance, currency)
+                                        override suspend fun reconcile(bookingId: String): CheckoutReconciliation = container.checkoutReconciler.reconcile(bookingId)
+                                    }) as T
+                                }
+                            })
+                            CheckoutReviewScreen(review, onBack = navController::navigateUp, onDone = {
+                                frontDeskTab = FrontDeskTab.IN_HOUSE
+                                navController.navigate(Route.FRONT_DESK) { popUpTo(Route.HOME) { inclusive = false }; launchSingleTop = true }
+                            }, onOpenBooking = {
+                                val parent = runCatching { navController.getBackStackEntry(Route.BOOKING_DETAILS) }.getOrNull()
+                                if (parent != null) {
+                                    ViewModelProvider(parent, BookingDetailsViewModel.Factory(container.guestsRepository, id))[BookingDetailsViewModel::class.java].retry()
+                                    navController.popBackStack(Route.BOOKING_DETAILS, false)
+                                } else navController.navigate("booking/${Uri.encode(id)}")
+                            })
+                        }
                     }
                     composable(Route.PREVIEW_ANALYTICS) {
                         // The real endpoint currently uses requireAuth without a financial-role gate.

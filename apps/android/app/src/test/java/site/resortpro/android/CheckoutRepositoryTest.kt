@@ -104,7 +104,7 @@ class CheckoutRepositoryTest {
         assertEquals(0, credentials.refreshCalls)
     }
 
-    @Test fun unauthorizedRefreshesAndResendsExactlyOnce() = runBlocking {
+    @Test fun unauthorizedRefreshesButDoesNotResendCheckout() = runBlocking {
         server.enqueue(MockResponse().setResponseCode(401))
         server.enqueue(MockResponse().setResponseCode(200).setBody("fresh-token"))
         server.enqueue(success(0))
@@ -113,19 +113,15 @@ class CheckoutRepositoryTest {
             val refresh = Request.Builder().url(server.url("/api/auth/refresh")).post("{}".toRequestBody()).build()
             checkoutClient(OkHttpClient()).newCall(refresh).execute().use { if (it.isSuccessful) it.body.string() else null }
         }
-        assertTrue(submit() is CheckoutResult.Success)
+        assertEquals(CheckoutResult.SessionRefreshed, submit())
         assertEquals(1, credentials.refreshCalls)
-        assertEquals(3, server.requestCount)
+        assertEquals(2, server.requestCount)
         val first = server.takeRequest()
         val refresh = server.takeRequest()
-        val second = server.takeRequest()
         assertEquals("/api/auth/refresh", refresh.path)
         assertEquals("/api/bookings/booking-1/check-out", first.path)
-        assertEquals(first.path, second.path)
-        assertEquals("PATCH", second.method)
         assertEquals("Bearer old-token", first.getHeader("Authorization"))
-        assertEquals("Bearer fresh-token", second.getHeader("Authorization"))
-        assertEquals(first.body.readUtf8(), second.body.readUtf8())
+        assertEquals("fresh-token", credentials.token)
     }
 
     @Test fun failedRefreshReturnsSessionExpiredWithoutResend() = runBlocking {
@@ -157,22 +153,22 @@ class CheckoutRepositoryTest {
         assertEquals("/api/auth/refresh", server.takeRequest().path)
     }
 
-    @Test fun repeated401DoesNotRefreshOrResendAgain() = runBlocking {
+    @Test fun refreshedSessionDoesNotCauseAutomaticSecondRequest() = runBlocking {
         server.enqueue(MockResponse().setResponseCode(401))
         server.enqueue(MockResponse().setResponseCode(401))
         credentials.refreshAction = { "fresh-token" }
-        assertEquals(CheckoutResult.SessionExpired, submit())
+        assertEquals(CheckoutResult.SessionRefreshed, submit())
         assertEquals(1, credentials.refreshCalls)
-        assertEquals(2, server.requestCount)
+        assertEquals(1, server.requestCount)
     }
 
-    @Test fun timeoutAfterResendIsUncertainAndNeverResendsAgain() = runBlocking {
+    @Test fun refreshedSessionDoesNotSendRequestToHangingServer() = runBlocking {
         server.enqueue(MockResponse().setResponseCode(401))
         server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE))
         credentials.refreshAction = { "fresh-token" }
-        assertEquals(CheckoutResult.Uncertain, submit())
+        assertEquals(CheckoutResult.SessionRefreshed, submit())
         assertEquals(1, credentials.refreshCalls)
-        assertEquals(2, server.requestCount)
+        assertEquals(1, server.requestCount)
     }
 
     @Test fun missingSessionDoesNotSend() = runBlocking {
