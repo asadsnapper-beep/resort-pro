@@ -11,9 +11,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import java.text.DateFormat
-import java.text.NumberFormat
 import java.util.Date
-import java.util.Locale
 import site.resortpro.android.R
 import site.resortpro.android.BuildConfig
 import site.resortpro.android.feature.auth.AuthUiState
@@ -174,12 +172,11 @@ internal fun TodayDashboard(
             }
             val operations = auth.home as? HomeContent.Operations
             if (operations?.showFinancials == true) item {
-                val formatter = NumberFormat.getNumberInstance(Locale.forLanguageTag("en-BD")).apply { maximumFractionDigits = 0 }
                 Card(Modifier.fillMaxWidth()) {
                     Column(Modifier.fillMaxWidth().padding(20.dp)) {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                             Text(stringResource(R.string.today_revenue))
-                            Text("৳${formatter.format(operations.dashboard.stats.monthlyRevenue)}", fontWeight = FontWeight.Bold)
+                            Text(formatMoney(operations.dashboard.stats.monthlyRevenue, session.tenant?.currency), fontWeight = FontWeight.Bold)
                         }
                         if (auth.homeFromCache) Text(stringResource(R.string.today_cached),
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)

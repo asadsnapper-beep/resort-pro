@@ -24,10 +24,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import java.text.NumberFormat
 import java.text.DateFormat
 import java.util.Date
-import java.util.Locale
 import site.resortpro.android.R
 import site.resortpro.android.core.network.DashboardStats
 import site.resortpro.android.feature.auth.AuthUiState
@@ -137,8 +135,8 @@ fun HomeScreen(
                     NoticeCard("Could not load dashboard", state.homeError, true)
                     TextButton(onClick = onRetry) { Text("Try again") }
                 }
-                state.home is HomeContent.Operations -> operationsItems(state.home)
-                state.home is HomeContent.Investment -> investmentItems(state.home)
+                state.home is HomeContent.Operations -> operationsItems(state.home, session.tenant?.currency)
+                state.home is HomeContent.Investment -> investmentItems(state.home, session.tenant?.currency)
                 state.home is HomeContent.Limited -> item { NoticeCard("Signed in securely", state.home.message) }
             }
             item { Spacer(Modifier.height(24.dp)) }
@@ -155,18 +153,18 @@ private fun androidx.compose.foundation.lazy.LazyListScope.navigationButton(
     }
 }
 
-private fun androidx.compose.foundation.lazy.LazyListScope.operationsItems(home: HomeContent.Operations) {
+private fun androidx.compose.foundation.lazy.LazyListScope.operationsItems(home: HomeContent.Operations, currency: String?) {
     val stats = home.dashboard.stats
     item { SectionTitle("Today") }
     items(operationalStats(stats), key = { it.first }) { (label, value) -> StatCard(label, value) }
-    if (home.showFinancials) item { StatCard("Monthly revenue", formatCurrency(stats.monthlyRevenue)) }
+    if (home.showFinancials) item { StatCard("Monthly revenue", formatMoney(stats.monthlyRevenue, currency)) }
 }
 
-private fun androidx.compose.foundation.lazy.LazyListScope.investmentItems(home: HomeContent.Investment) {
+private fun androidx.compose.foundation.lazy.LazyListScope.investmentItems(home: HomeContent.Investment, currency: String?) {
     item { SectionTitle("My investment") }
     item { StatCard("Ownership", "${home.summary.ownershipPercent}%") }
-    item { StatCard("Estimated share this month", formatCurrency(home.summary.estimatedShareThisMonth)) }
-    item { StatCard("Net profit this month", formatCurrency(home.summary.netProfitThisMonth)) }
+    item { StatCard("Estimated share this month", formatMoney(home.summary.estimatedShareThisMonth, currency)) }
+    item { StatCard("Net profit this month", formatMoney(home.summary.netProfitThisMonth, currency)) }
     item {
         Text(
             "This view is read-only and shows only your own shareholder information.",
@@ -216,9 +214,3 @@ private fun roleLabel(role: String) = role.lowercase().replaceFirstChar { it.tit
 
 private fun formatHomeSyncTime(timestamp: Long): String =
     DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(timestamp))
-
-private fun formatCurrency(value: Double): String {
-    val formatter = NumberFormat.getNumberInstance(Locale.forLanguageTag("en-BD"))
-    formatter.maximumFractionDigits = 0
-    return "৳${formatter.format(value)}"
-}
