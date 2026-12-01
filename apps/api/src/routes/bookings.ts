@@ -28,6 +28,11 @@ import { matchAllTerms } from '../utils/search-terms';
 import { notifyBookingConfirmed } from '../services/guest-notifications';
 import { enrollOnBookingConfirmed, enrollOnCheckIn } from '../services/automation';
 
+/** Existing booking payment-status rule, shared by both payment paths. */
+function paymentStatusAfterPayment(newPaid: number, totalAmount: number): 'PAID' | 'PARTIAL' {
+  return newPaid >= totalAmount ? 'PAID' : 'PARTIAL';
+}
+
 /* ── Auto-create invoice when a booking is confirmed ────────────────────── */
 async function autoCreateInvoice(bookingId: string, tenantId: string) {
   try {
@@ -974,10 +979,19 @@ export async function bookingRoutes(app: FastifyInstance) {
           }
 
           if (paid > 0) {
-            await tx.payment.create({
-              data: { tenantId, bookingId: id, amount: paid, method, status: 'PAID', processedAt: now },
+            // The status claim above holds the booking row lock. Use its current
+            // paid amount and the same tenant currency that bill() reads.
+            const settlement = await tx.booking.findUniqueOrThrow({
+              where: { id },
+              select: { paidAmount: true, totalAmount: true, tenant: { select: { currency: true } } },
             });
-            await tx.booking.update({ where: { id }, data: { paidAmount: { increment: paid } } });
+            const newPaid = Number(settlement.paidAmount) + paid;
+            await tx.payment.create({
+              data: { tenantId, bookingId: id, amount: paid, currency: settlement.tenant.currency, method, status: 'PAID', processedAt: now },
+            });
+            await tx.booking.update({ where: { id }, data: {
+              paidAmount: { increment: paid }, paymentStatus: paymentStatusAfterPayment(newPaid, Number(settlement.totalAmount)),
+            } });
           }
 
           // Priced inside the transaction, after the payment is recorded, so
@@ -1303,7 +1317,7 @@ export async function bookingRoutes(app: FastifyInstance) {
       });
 
       const newPaid = Number(booking.paidAmount) + amount;
-      const paymentStatus = newPaid >= Number(booking.totalAmount) ? 'PAID' : 'PARTIAL';
+      const paymentStatus = paymentStatusAfterPayment(newPaid, Number(booking.totalAmount));
 
       await db.booking.update({ where: { id }, data: { paidAmount: newPaid, paymentStatus: paymentStatus as never } });
 
