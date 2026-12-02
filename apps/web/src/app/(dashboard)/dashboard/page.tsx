@@ -173,27 +173,33 @@ export default function DashboardPage() {
   const cardBg = isDark ? 'rgba(255,255,255,0.07)' : 'var(--rp-surface)';
   const cardBorder = isDark ? 'rgba(255,255,255,0.08)' : 'var(--rp-border)';
   const dividerColor = isDark ? 'rgba(255,255,255,0.06)' : 'var(--rp-border)';
+  const canViewMoney = ['OWNER', 'MANAGER'].includes(user?.role ?? '');
+  const canViewOperations = user?.role !== 'SHAREHOLDER';
   const canViewWebsiteStats = ['OWNER', 'MANAGER', 'MARKETER', 'DEVELOPER'].includes(user?.role ?? '');
 
   const { data: statsRes, isLoading } = useQuery({
     queryKey: ['dashboard-stats'],
     queryFn: () => dashboardApi.getStats(),
+    enabled: canViewOperations,
     refetchInterval: 60000,
   });
 
   const { data: revenueRes } = useQuery({
     queryKey: ['dashboard-revenue'],
     queryFn: () => dashboardApi.getRevenue(),
+    enabled: canViewMoney,
   });
 
   const { data: occupancyRes } = useQuery({
     queryKey: ['dashboard-occupancy'],
     queryFn: () => dashboardApi.getOccupancy(),
+    enabled: canViewOperations,
   });
 
   const { data: todayRes } = useQuery({
     queryKey: ['today'],
     queryFn: () => dashboardApi.getToday(),
+    enabled: canViewOperations,
     refetchInterval: 60000,
   });
 
@@ -214,6 +220,10 @@ export default function DashboardPage() {
   const departures: any[] = todayData?.departures || [];
   const websiteStats = websiteStatsRes?.data?.data;
   const inHouseCount: number = todayData?.summary?.inHouseCount || 0;
+
+  if (user?.role === 'SHAREHOLDER') {
+    return <div className="rounded-rp-card border border-rp-border bg-rp-surface p-6"><Link href="/dashboard/my-shares" className="text-rp-brand">View your shares and payouts →</Link></div>;
+  }
 
   if (isLoading) {
     return (
@@ -322,7 +332,7 @@ export default function DashboardPage() {
           subtext={`${inHouseCount} currently in-house`}
           icon={CalendarX} family="teal"
         />
-        {['OWNER', 'MANAGER', 'SHAREHOLDER'].includes(user?.role ?? '') ? (
+        {canViewMoney ? (
           <HeroStatCard
             title="Monthly Revenue" value={formatCurrency(stats?.monthlyRevenue || 0)}
             subtext={stats?.revenueGrowth !== undefined ? `${stats.revenueGrowth >= 0 ? '+' : ''}${stats.revenueGrowth}% vs last month` : undefined}
@@ -432,7 +442,7 @@ export default function DashboardPage() {
       {/* Charts Row */}
       <div className="grid gap-3 lg:grid-cols-2 animate-fade-up [animation-delay:260ms]">
         {/* Revenue Chart */}
-        <div className="rounded-[14px] border px-[22px] py-[18px]"
+        {canViewMoney && <div className="rounded-[14px] border px-[22px] py-[18px]"
           style={{ background: cardBg, borderColor: cardBorder, boxShadow: '0 1px 6px rgba(0,0,0,0.04)' }}>
           <div className="mb-4 flex items-center justify-between">
             <div>
@@ -463,7 +473,7 @@ export default function DashboardPage() {
               <Area type="monotone" dataKey="revenue" stroke="#183153" fill="url(#revenueGrad)" strokeWidth={2} dot={false} />
             </AreaChart>
           </ResponsiveContainer>
-        </div>
+        </div>}
 
         {/* Occupancy Chart */}
         <div className="rounded-[14px] border px-[22px] py-[18px]"
