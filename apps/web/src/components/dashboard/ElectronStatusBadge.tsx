@@ -20,7 +20,8 @@ import { Wifi, WifiOff, RefreshCw, CloudOff } from 'lucide-react';
 // Window.resortpro type is declared globally in src/types/electron.d.ts
 
 export function ElectronStatusBadge() {
-  const { token } = useAuthStore();
+  const { token, user } = useAuthStore();
+  const canSync = Boolean(user && user.role !== 'SHAREHOLDER');
   const [isElectron, setIsElectron]     = useState(false);
   const [online, setOnline]             = useState(true);
   const [syncing, setSyncing]           = useState(false);
@@ -37,11 +38,11 @@ export function ElectronStatusBadge() {
 
     const unsubNet = window.resortpro.onOnlineChange(nowOnline => {
       setOnline(nowOnline);
-      if (nowOnline && token) doSync(token);
+      if (nowOnline && token && canSync) doSync(token);
     });
 
     const unsubSync = window.resortpro.onSyncTokenRequest(() => {
-      if (token) doSync(token);
+      if (token && canSync) doSync(token);
     });
 
     const unsubQueue = window.resortpro.onQueueStats(stats => {
@@ -50,10 +51,10 @@ export function ElectronStatusBadge() {
 
     // Initial stats + sync
     window.resortpro.getQueueStats().then(s => setPendingWrites(s.pending));
-    if (window.resortpro.isOnline() && token) doSync(token);
+    if (window.resortpro.isOnline() && token && canSync) doSync(token);
 
     return () => { unsubNet(); unsubSync(); unsubQueue(); };
-  }, [token]);
+  }, [token, canSync]);
 
   // Close popover when clicking outside
   useEffect(() => {

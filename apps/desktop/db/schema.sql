@@ -36,7 +36,7 @@ CREATE TABLE IF NOT EXISTS rooms (
   type         TEXT NOT NULL,
   floor        INTEGER,
   capacity     INTEGER DEFAULT 2,
-  price        REAL NOT NULL,
+  price        REAL,             -- NULL when the current role cannot see prices
   status       TEXT NOT NULL DEFAULT 'available',  -- available | occupied | maintenance | cleaning
   amenities    TEXT,             -- JSON array stored as text
   notes        TEXT,

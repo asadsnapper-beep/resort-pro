@@ -13,6 +13,10 @@ import { getDb } from '../db/local-db';
 
 const API_BASE = 'http://localhost:4000';
 
+// A cursor from a different session may represent a redacted view. Never
+// carry it into a new token: a full pull restores the newly allowed fields.
+let lastSuccessfulToken: string | null = null;
+
 // ─── Types (mirror what the API returns) ─────────────────────────────────────
 
 interface SyncPullResponse {
@@ -38,7 +42,7 @@ interface SyncGuest {
 
 interface SyncRoom {
   id: string; name: string; number: string; type: string;
-  floor?: number; maxOccupancy: number; basePrice: number | string;
+  floor?: number; maxOccupancy: number; basePrice?: number | string | null;
   status: string; amenities: string[];
   createdAt: string; updatedAt: string;
 }
@@ -46,8 +50,8 @@ interface SyncRoom {
 interface SyncBooking {
   id: string; guestId: string; roomId: string;
   checkIn: string; checkOut: string; status: string;
-  totalAmount: number | string; paidAmount: number | string;
-  paymentStatus: string; source: string; notes?: string;
+  totalAmount?: number | string | null; paidAmount?: number | string | null;
+  paymentStatus?: string | null; source: string; notes?: string;
   createdAt: string; updatedAt: string;
   guest?: { firstName: string; lastName: string };
   room?:  { number: string; name: string };
@@ -62,7 +66,7 @@ interface SyncHousekeepingTask {
 
 interface SyncFoodOrder {
   id: string; bookingId?: string; tableNumber?: string;
-  status: string; totalAmount: number | string; notes?: string;
+  status: string; totalAmount?: number | string | null; notes?: string;
   createdAt: string; updatedAt: string;
 }
 
@@ -86,8 +90,9 @@ export async function syncPull(token: string, since?: string): Promise<SyncResul
   }
 
   try {
-    const url = since
-      ? `${API_BASE}/api/sync/pull?since=${encodeURIComponent(since)}`
+    const effectiveSince = token === lastSuccessfulToken ? since : undefined;
+    const url = effectiveSince
+      ? `${API_BASE}/api/sync/pull?since=${encodeURIComponent(effectiveSince)}`
       : `${API_BASE}/api/sync/pull`;
 
     const response = await fetch(url, {
@@ -109,6 +114,7 @@ export async function syncPull(token: string, since?: string): Promise<SyncResul
 
     // Update sync_state cursors
     updateSyncState(payload.syncedAt);
+    lastSuccessfulToken = token;
 
     console.log('[sync] Pull complete:', payload.counts);
     return { success: true, syncedAt: payload.syncedAt, counts: payload.counts };
@@ -181,7 +187,7 @@ function saveRooms(db: ReturnType<typeof getDb>, rooms: SyncRoom[], now: string)
       type: r.type,
       floor: r.floor ?? null,
       capacity: r.maxOccupancy,
-      price: Number(r.basePrice),
+      price: r.basePrice == null ? null : Number(r.basePrice),
       status: r.status,
       amenities: JSON.stringify(r.amenities ?? []),
       createdAt: r.createdAt,
@@ -211,9 +217,9 @@ function saveBookings(db: ReturnType<typeof getDb>, bookings: SyncBooking[], now
       checkIn: b.checkIn,
       checkOut: b.checkOut,
       status: b.status,
-      totalAmount: Number(b.totalAmount),
-      paidAmount: Number(b.paidAmount),
-      paymentStatus: b.paymentStatus,
+      totalAmount: b.totalAmount == null ? null : Number(b.totalAmount),
+      paidAmount: b.paidAmount == null ? null : Number(b.paidAmount),
+      paymentStatus: b.paymentStatus ?? null,
       source: b.source,
       notes: b.notes ?? null,
       createdAt: b.createdAt,
@@ -264,7 +270,7 @@ function saveFoodOrders(db: ReturnType<typeof getDb>, orders: SyncFoodOrder[], n
       roomNumber: o.tableNumber ?? null,
       items: '[]',   // items relation loaded separately if needed
       status: o.status,
-      total: Number(o.totalAmount),
+      total: o.totalAmount == null ? null : Number(o.totalAmount),
       createdAt: o.createdAt,
       updatedAt: o.updatedAt,
       syncedAt: now,

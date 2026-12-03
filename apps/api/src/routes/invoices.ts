@@ -2,7 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { prisma } from '@resort-pro/database';
 import type { TenantScopedPrisma } from '@resort-pro/database';
-import { requireAuth, requireRole } from '../middleware/auth';
+import { requireRole } from '../middleware/auth';
 import { ok, paginated, parsePageParams } from '../utils/response';
 import { sendEmail } from '../services/email';
 import { nextDocumentNumber } from '../utils/sequence';
@@ -243,7 +243,7 @@ async function buildInvoicePdf(invoiceId: string): Promise<Buffer> {
    Route registration
 ═══════════════════════════════════════════════════════════════════════════ */
 export async function invoicesRoutes(app: FastifyInstance) {
-  app.addHook('preHandler', requireAuth);
+  app.addHook('preHandler', requireRole('OWNER', 'MANAGER', 'RECEPTIONIST'));
 
   /* ── GET /api/invoices ─────────────────────────────────────────────────── */
   app.get('/', {

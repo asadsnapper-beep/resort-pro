@@ -26,7 +26,7 @@ import {
   toSmallestUnit,
   type GatewayId,
 }                               from '@resort-pro/payment-registry';
-import { requireAuth }          from '../middleware/auth';
+import { requireAuth, requireRole } from '../middleware/auth';
 import type { JwtPayload }      from '@resort-pro/types';
 import { notifyBookingConfirmed } from '../services/guest-notifications';
 import { encryptRecord, decryptRecord } from '../utils/secret-box';
@@ -583,7 +583,7 @@ export async function paymentRoutes(app: FastifyInstance) {
 
   // ── GET /history ──────────────────────────────────────────────────────────
   app.get('/history', {
-    preHandler: [requireAuth],
+    preHandler: [requireRole('OWNER', 'MANAGER', 'RECEPTIONIST')],
     schema: { tags: ['Payments'], summary: 'Payment transaction history' },
   }, async (req, reply) => {
     const { db } = req;
@@ -615,7 +615,7 @@ export async function paymentRoutes(app: FastifyInstance) {
 
   // ── GET /history/:id ──────────────────────────────────────────────────────
   app.get<{ Params: { id: string } }>('/history/:id', {
-    preHandler: [requireAuth],
+    preHandler: [requireRole('OWNER', 'MANAGER', 'RECEPTIONIST')],
     schema: { tags: ['Payments'], summary: 'Single payment record' },
   }, async (req, reply) => {
     const { db } = req;
