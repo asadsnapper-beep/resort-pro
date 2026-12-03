@@ -64,12 +64,13 @@ test.describe('OWNER role', () => {
 test.describe('SHAREHOLDER role', () => {
   const shared = useRole('SHAREHOLDER');
 
-  test('sees only Dashboard and Analytics in sidebar', async () => {
+  test('sees Dashboard and My Shares, not Analytics', async () => {
     const page = shared.page;
     await ensureNavOpen(page);
     await expect(await navItem(page, 'Dashboard')).toBeVisible({ timeout: 8000 });
     await expandGroup(page, 'Overview');
-    await expect(await navItem(page, 'Analytics')).toBeVisible();
+    await expect(await navItem(page, 'My Shares')).toBeVisible();
+    await expect(await navItem(page, 'Analytics')).not.toBeVisible();
     // A SHAREHOLDER has zero visible items in every other section, so those
     // group headers never render at all — absence of the header (not old,
     // now-nonexistent item text like "Rooms & Villas") is the real signal.
@@ -78,10 +79,11 @@ test.describe('SHAREHOLDER role', () => {
     }
   });
 
-  test('sees Monthly Revenue card on dashboard', async () => {
+  test('shows My Shares link, not Monthly Revenue, on dashboard', async () => {
     const page = shared.page;
     await page.goto('/dashboard');
-    await expect(page.getByText('Monthly Revenue')).toBeVisible({ timeout: 8000 });
+    await expect(page.getByRole('link', { name: /View your shares and payouts/i })).toBeVisible({ timeout: 8000 });
+    await expect(page.getByText('Monthly Revenue')).not.toBeVisible();
   });
 
   test('shows role badge "Shareholder" in sidebar', async () => {
