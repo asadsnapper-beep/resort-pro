@@ -42,6 +42,8 @@ describe('the five roles the QA audit caught seeing an empty shell', () => {
     ['MARKETER',     '/dashboard/bookings'],
     ['STAFF',        '/dashboard/settings'],
     ['CHEF',         '/dashboard/guests'],
+    ['SHAREHOLDER',  '/dashboard/analytics'],
+    ['MARKETER',     '/dashboard/analytics'],
   ];
 
   for (const [as, at] of cases) {

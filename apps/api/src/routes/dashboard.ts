@@ -1,19 +1,22 @@
 import type { FastifyInstance } from 'fastify';
-import { requireAuth } from '../middleware/auth';
+import { requireRole } from '../middleware/auth';
 import { ok } from '../utils/response';
 import { tenantTodayRange } from '../utils/tenant-day';
 import dayjs from 'dayjs';
 
 export async function dashboardRoutes(app: FastifyInstance) {
+  const operational = requireRole('OWNER', 'MANAGER', 'RECEPTIONIST', 'STAFF', 'MARKETER', 'DEVELOPER', 'CHEF', 'GUEST');
+  const financial = requireRole('OWNER', 'MANAGER');
   app.get('/', {
     schema: {
       tags: ['dashboard'],
       summary: 'Get dashboard statistics',
       security: [{ bearerAuth: [] }],
     },
-    preHandler: requireAuth,
+    preHandler: operational,
     handler: async (request) => {
       const { db } = request;
+      const canViewMoney = ['OWNER', 'MANAGER'].includes((request.user as { role: string }).role);
       // checkIn/checkOut are `@db.Date`, so the day has to be expressed as a
       // calendar date rather than a local-midnight timestamp — see
       // utils/tenant-day.ts. With the old `dayjs().startOf('day')` bounds these
@@ -84,13 +87,16 @@ export async function dashboardRoutes(app: FastifyInstance) {
           todayCheckOuts,
           activeBookings,
           openTickets,
-          monthlyRevenue,
-          revenueGrowth: Math.round(revenueGrowth * 10) / 10,
+          ...(canViewMoney ? { monthlyRevenue, revenueGrowth: Math.round(revenueGrowth * 10) / 10 } : {}),
           pendingHousekeeping,
           openMaintenance,
         },
-        recentBookings,
-        lowStockAlerts: lowStockItems,
+        recentBookings: canViewMoney ? recentBookings : recentBookings.map(b => ({
+          id: b.id, checkIn: b.checkIn, checkOut: b.checkOut, status: b.status, guest: b.guest, room: b.room,
+        })),
+        lowStockAlerts: canViewMoney ? lowStockItems : lowStockItems.map(item => ({
+          id: item.id, name: item.name, currentStock: item.currentStock, unit: item.unit,
+        })),
       });
     },
   });
@@ -102,7 +108,7 @@ export async function dashboardRoutes(app: FastifyInstance) {
       summary: 'Get revenue chart data (last 12 months)',
       security: [{ bearerAuth: [] }],
     },
-    preHandler: requireAuth,
+    preHandler: financial,
     handler: async (request) => {
       const { db } = request;
 
@@ -132,7 +138,7 @@ export async function dashboardRoutes(app: FastifyInstance) {
       summary: 'Get occupancy data (last 30 days)',
       security: [{ bearerAuth: [] }],
     },
-    preHandler: requireAuth,
+    preHandler: operational,
     handler: async (request) => {
       const { db } = request;
       const totalRooms = await db.room.count({ where: { isActive: true } });
@@ -170,7 +176,7 @@ export async function dashboardRoutes(app: FastifyInstance) {
       summary: 'Full owner analytics — KPIs, revenue breakdown, guest stats, booking insights',
       security: [{ bearerAuth: [] }],
     },
-    preHandler: requireAuth,
+    preHandler: financial,
     handler: async (request) => {
       const { db } = request;
 
@@ -352,9 +358,10 @@ export async function dashboardRoutes(app: FastifyInstance) {
   // ── GET /api/dashboard/today — today's arrivals + departures ─────────────
   app.get('/today', {
     schema: { tags: ['dashboard'], summary: "Today's arrivals and departures", security: [{ bearerAuth: [] }] },
-    preHandler: requireAuth,
+    preHandler: operational,
     handler: async (request) => {
       const { db } = request;
+      const canViewMoney = ['OWNER', 'MANAGER'].includes((request.user as { role: string }).role);
       const todayStart = new Date(); todayStart.setHours(0, 0, 0, 0);
       const todayEnd   = new Date(); todayEnd.setHours(23, 59, 59, 999);
 
@@ -395,7 +402,7 @@ export async function dashboardRoutes(app: FastifyInstance) {
           checkIn: b.checkIn, checkOut: b.checkOut,
           nights: Math.ceil((b.checkOut.getTime() - b.checkIn.getTime()) / 86_400_000),
           adults: b.adults, children: b.children,
-          totalAmount: Number(b.totalAmount), paidAmount: Number(b.paidAmount),
+          ...(canViewMoney ? { totalAmount: Number(b.totalAmount), paidAmount: Number(b.paidAmount) } : {}),
           guest: b.guest, room: b.room,
           actualCheckIn: (b as any).actualCheckIn ?? null,
         })),
@@ -404,7 +411,7 @@ export async function dashboardRoutes(app: FastifyInstance) {
           checkIn: b.checkIn, checkOut: b.checkOut,
           nights: Math.ceil((b.checkOut.getTime() - b.checkIn.getTime()) / 86_400_000),
           adults: b.adults, children: b.children,
-          totalAmount: Number(b.totalAmount), paidAmount: Number(b.paidAmount),
+          ...(canViewMoney ? { totalAmount: Number(b.totalAmount), paidAmount: Number(b.paidAmount) } : {}),
           guest: b.guest, room: b.room,
           actualCheckOut: (b as any).actualCheckOut ?? null,
         })),

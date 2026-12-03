@@ -70,7 +70,7 @@ export const NAV_ITEMS: NavItem[] = [
   { href: '/dashboard/resorts',    labelKey: 'nav.allResorts',   labelFallback: 'All Resorts',     icon: Building2,       group: 'Overview',         groupKey: 'groups.overview',
     roles: ['OWNER'], multiResortOnly: true },
   { href: '/dashboard/analytics',  labelKey: 'nav.analytics',    labelFallback: 'Analytics',       icon: BarChart2,       group: 'Overview',         groupKey: 'groups.overview',
-    roles: ['OWNER', 'MANAGER', 'SHAREHOLDER', 'MARKETER'] },
+    roles: ['OWNER', 'MANAGER'] },
   { href: '/dashboard/invoices',   labelKey: 'nav.invoices',     labelFallback: 'Invoices',        icon: FileText,        group: 'Overview',         groupKey: 'groups.overview',
     roles: ['OWNER', 'MANAGER', 'RECEPTIONIST'] },
   { href: '/dashboard/expenses',   labelKey: 'nav.expenses',     labelFallback: 'Expenses',        icon: Receipt,         group: 'Overview',         groupKey: 'groups.overview',
@@ -263,6 +263,7 @@ export function Sidebar() {
   const { data: statsRes } = useQuery({
     queryKey: ['dashboard-stats'],
     queryFn: () => dashboardApi.getStats(),
+    enabled: role !== 'SHAREHOLDER',
     refetchInterval: 60000,
   });
   const todayCheckIns: number = statsRes?.data?.data?.stats?.todayCheckIns ?? 0;
