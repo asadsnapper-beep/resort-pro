@@ -13,7 +13,7 @@
 
 import type { FastifyInstance } from 'fastify';
 import { prisma } from '@resort-pro/database';
-import { requireAuth } from '../middleware/auth';
+import { requireRole } from '../middleware/auth';
 import type { JwtPayload } from '@resort-pro/types';
 
 export async function syncRoutes(app: FastifyInstance) {
@@ -30,9 +30,9 @@ export async function syncRoutes(app: FastifyInstance) {
         },
       },
     },
-    preHandler: requireAuth,
+    preHandler: requireRole('OWNER', 'MANAGER', 'RECEPTIONIST', 'STAFF', 'MARKETER', 'DEVELOPER', 'CHEF', 'GUEST'),
     handler: async (request, reply) => {
-      const { tenantId } = request.user as JwtPayload;
+      const { tenantId, role } = request.user as JwtPayload;
       const query = request.query as { since?: string };
 
       // Parse the 'since' cursor — if missing, do a full pull
@@ -185,10 +185,13 @@ export async function syncRoutes(app: FastifyInstance) {
         },
         data: {
           guests,
-          rooms,
-          bookings,
+          rooms: role === 'STAFF' ? rooms.map(({ basePrice: _basePrice, ...room }) => room) : rooms,
+          bookings: role === 'STAFF' ? bookings.map(({ totalAmount: _totalAmount, paidAmount: _paidAmount, paymentStatus: _paymentStatus, ...booking }) => booking) : bookings,
           housekeepingTasks,
-          foodOrders,
+          foodOrders: role === 'STAFF' ? foodOrders.map(({ totalAmount: _totalAmount, items, ...order }) => ({
+            ...order,
+            items: items.map(({ unitPrice: _unitPrice, ...item }) => item),
+          })) : foodOrders,
         },
       });
     },

@@ -100,6 +100,26 @@ function runMigrations(db: Database.Database): void {
         );
       `,
     },
+    {
+      // Preserve cached rooms while allowing a restricted sync to store an
+      // unknown price as NULL, never as a misleading zero.
+      version: 3,
+      name: 'nullable_room_price',
+      sql: `
+        BEGIN IMMEDIATE;
+        CREATE TABLE rooms_v3 (
+          id TEXT PRIMARY KEY, number TEXT NOT NULL, type TEXT NOT NULL,
+          floor INTEGER, capacity INTEGER DEFAULT 2, price REAL,
+          status TEXT NOT NULL DEFAULT 'available', amenities TEXT, notes TEXT,
+          created_at TEXT NOT NULL, updated_at TEXT NOT NULL, synced_at TEXT
+        );
+        INSERT INTO rooms_v3 (id, number, type, floor, capacity, price, status, amenities, notes, created_at, updated_at, synced_at)
+          SELECT id, number, type, floor, capacity, price, status, amenities, notes, created_at, updated_at, synced_at FROM rooms;
+        DROP TABLE rooms;
+        ALTER TABLE rooms_v3 RENAME TO rooms;
+        COMMIT;
+      `,
+    },
   ];
 
   const getRan = db.prepare('SELECT version FROM _migrations WHERE version = ?');

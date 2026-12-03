@@ -16,7 +16,8 @@ import { useAuthStore } from '@/store/auth';
 // Window.resortpro type is declared globally in src/types/electron.d.ts
 
 export function OfflineBar() {
-  const { token } = useAuthStore();
+  const { token, user } = useAuthStore();
+  const canSync = Boolean(user && user.role !== 'SHAREHOLDER');
   const [isElectron, setIsElectron] = useState(false);
   const [online, setOnline] = useState(true);
   const [syncing, setSyncing] = useState(false);
@@ -35,14 +36,14 @@ export function OfflineBar() {
       setOnline(nowOnline);
 
       // When coming back online, trigger a sync
-      if (nowOnline && token) {
+      if (nowOnline && token && canSync) {
         triggerSync(token);
       }
     });
 
     // Main process may ask for a token to trigger sync after reconnect
     const unsubSyncReq = window.resortpro.onSyncTokenRequest(() => {
-      if (token) triggerSync(token);
+      if (token && canSync) triggerSync(token);
     });
 
     // Listen for queue stats updates from main process
@@ -54,7 +55,7 @@ export function OfflineBar() {
     window.resortpro.getQueueStats().then((s) => setPendingWrites(s.pending));
 
     // Initial sync on mount (if online)
-    if (window.resortpro.isOnline() && token) {
+    if (window.resortpro.isOnline() && token && canSync) {
       triggerSync(token);
     }
 
@@ -63,7 +64,7 @@ export function OfflineBar() {
       unsubSyncReq();
       unsubQueue();
     };
-  }, [token]);
+  }, [token, canSync]);
 
   async function triggerSync(authToken: string) {
     if (!window.resortpro || syncing) return;
