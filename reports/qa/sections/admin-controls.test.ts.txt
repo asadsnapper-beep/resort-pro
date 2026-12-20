@@ -1,0 +1,59 @@
+import {signAdmin} from "../helpers/auth"
+import {vi} from "vitest"
+vi.mock("../../src/jobs/ical-sync",async importOriginal=>({...await importOriginal<object>(),syncCalendarsForRoom:vi.fn(async()=>[])}))
+import {it,expect} from "vitest"
+import {buildApp} from "../../src/app"
+import {prisma} from "@resort-pro/database"
+import {verifyOwnerAndLogin} from "../helpers/auth"
+it("round trips independent section fixtures",async()=>{
+ if(new URL(process.env.DATABASE_URL!).pathname!=="/qa_sections_roundtrip")throw Error("use isolated QA database")
+ const app=await buildApp(),slug="parts-"+Date.now(),email=slug+"@example.test",password="Demo!"+slug
+ try{
+ const reg=await app.inject({method:"POST",url:"/api/auth/register",payload:{resortName:"QA Resort",slug,firstName:"QA",lastName:"Owner",email,password}})
+ expect(reg.statusCode).toBe(201)
+ const tenantId=reg.json().data.tenant.id
+ const token=await verifyOwnerAndLogin(app,{tenantId,email,password,slug})
+ await prisma.tenant.update({where:{id:tenantId},data:{plan:"ENTERPRISE",planStatus:"active"}})
+ await prisma.tenantFeatureFlag.updateMany({where:{tenantId},data:{enabled:true}})
+ const headers={authorization:"Bearer "+token},name="QA Lodge",today=new Date().toISOString(),ids:Record<string,string>={}
+
+
+ const admin=await signAdmin(app,{email:"admin"+email,role:"SUPER_ADMIN"})
+ const act=(method:any,path:string,payload?:any)=>app.inject({method,url:"/api/admin/"+path,headers:{authorization:"Bearer "+admin.token},payload})
+
+ const prev=await prisma.platformSettings.findUnique({where:{id:"singleton"}})
+ const code=slug.toUpperCase().replace(/-/g,"")
+ try{
+ for(const path of ["stats","billing","failed-payments","mrr-growth","referrals","team","gdpr/requests","health","feature-flags","demo-leads","export/revenue-csv"]){
+ const r=await act("GET",path)
+ console.log("CHECK",path,r.statusCode)
+ expect.soft(r.statusCode).toBe(200)}
+ for(const trialDays of [1,365,0,366]){
+ const r=await act("PUT","settings",{trialDays})
+ const fresh=await act("GET","settings")
+ console.log("CHECK trial",trialDays,r.statusCode,fresh.json().data.trialDays)}
+ const link=await act("POST","campaign-links",{label:slug})
+ const id=link.json().data.id
+ const dup=await act("POST","campaign-links",{label:slug})
+ const edit=await act("PATCH","campaign-links/"+id,{label:"   ",isActive:false})
+ const read=await prisma.campaignLink.findUniqueOrThrow({where:{id}})
+ const del=await act("DELETE","campaign-links/"+id)
+ console.log("CHECK campaign",link.statusCode,dup.statusCode,edit.statusCode,read.label.length,read.isActive,del.statusCode,(await act("GET","campaign-links")).body.includes(id))
+ const theme=await act("POST","themes",{key:slug,name:slug})
+ const duplicate=await act("POST","themes",{key:slug,name:slug})
+ const update=await act("PATCH","themes/"+slug,{priceUsd:22,name:slug+"EDIT"})
+ console.log("CHECK theme",theme.statusCode,duplicate.statusCode,update.statusCode,(await act("GET","themes")).body.includes(slug+"EDIT"))
+ const ticket=await prisma.designRequest.create({data:{tenantId,contactName:name,contactPhone:"000000000",contactEmail:email,description:slug}})
+ for(const quotedAmount of [900,-1]){
+ const q=await act("PATCH","design-requests/"+ticket.id,{status:"QUOTED",quotedAmount,currency:"USD"})
+ const fresh=await prisma.designRequest.findUniqueOrThrow({where:{id:ticket.id}})
+ console.log("CHECK quote",q.statusCode,fresh.status,String(fresh.quotedAmount),(await act("GET","design-requests")).body.includes(ticket.id))}
+ }finally{
+ await prisma.designRequest.deleteMany({where:{tenantId}})
+ await prisma.theme.deleteMany({where:{key:slug}})
+ await prisma.campaignLink.deleteMany({where:{code}})
+ if(prev)await prisma.platformSettings.update({where:{id:"singleton"},data:{trialDays:prev.trialDays}})
+ else await prisma.platformSettings.deleteMany({where:{id:"singleton"}})
+ await prisma.adminUser.deleteMany({where:{id:admin.adminUserId}})}
+ }finally{await prisma.tenant.deleteMany({where:{slug}});await app.close()}
+},120000)

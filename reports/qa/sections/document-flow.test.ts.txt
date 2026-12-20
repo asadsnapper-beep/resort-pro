@@ -1,0 +1,62 @@
+import {randomUUID} from "crypto"
+import {createRequire} from "module"
+import {vi} from "vitest"
+vi.mock("../../src/jobs/ical-sync",async importOriginal=>({...await importOriginal<object>(),syncCalendarsForRoom:vi.fn(async()=>[])}))
+import {it,expect} from "vitest"
+import {buildApp} from "../../src/app"
+import {prisma} from "@resort-pro/database"
+import {verifyOwnerAndLogin} from "../helpers/auth"
+it("round trips independent section fixtures",async()=>{
+ if(new URL(process.env.DATABASE_URL!).pathname!=="/qa_sections_roundtrip")throw Error("use isolated QA database")
+ const app=await buildApp(),slug="parts-"+Date.now(),email=slug+"@example.test",password="Demo!"+slug
+ try{
+ const reg=await app.inject({method:"POST",url:"/api/auth/register",payload:{resortName:"QA Resort",slug,firstName:"QA",lastName:"Owner",email,password}})
+ expect(reg.statusCode).toBe(201)
+ const tenantId=reg.json().data.tenant.id
+ const token=await verifyOwnerAndLogin(app,{tenantId,email,password,slug})
+ await prisma.tenant.update({where:{id:tenantId},data:{plan:"ENTERPRISE",planStatus:"active"}})
+ await prisma.tenantFeatureFlag.updateMany({where:{tenantId},data:{enabled:true}})
+ const headers={authorization:"Bearer "+token},name="QA Lodge",today=new Date().toISOString(),ids:Record<string,string>={}
+
+
+ const sharp=createRequire("/app/apps/web/package.json")("sharp")
+ const png=await sharp(Buffer.from('<svg width="1250" height="360" xmlns="http://www.w3.org/2000/svg"><rect width="100%" height="100%" fill="white"/><g font-family="DejaVu Sans" font-size="55"><text x="45" y="75">QA SAMPLE</text><text x="45" y="155">Name: Mira Test</text><text x="45" y="235">Birth: 12 Feb 1994</text><text x="45" y="315">0000000000</text></g></svg>')).png().toBuffer()
+ function multipart(fields: Record<string, string>, file: Buffer) {
+  const boundary = `----rp${randomUUID()}`;
+  const parts: Buffer[] = [];
+  for (const [name, value] of Object.entries(fields)) {
+    parts.push(Buffer.from(
+      `--${boundary}\r\nContent-Disposition: form-data; name="${name}"\r\n\r\n${value}\r\n`,
+    ));
+  }
+  parts.push(Buffer.from(
+    `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="id.png"\r\n` +
+    'Content-Type: image/png\r\n\r\n',
+  ));
+  parts.push(file, Buffer.from(`\r\n--${boundary}--\r\n`));
+  return { boundary, body: Buffer.concat(parts) };
+}
+
+
+ const guest=await prisma.guest.create({data:{tenantId,email,firstName:"Mira",lastName:"Test"}})
+ const base="/api/guests/"+guest.id+"/documents"
+ const {body,boundary}=multipart({docType:"OTHER"},png)
+ const post=(url:string)=>app.inject({method:"POST",url,headers:{...headers,"content-type":"multipart/form-data; boundary="+boundary},payload:body})
+ const doc=await post(base)
+ const list=await app.inject({method:"GET",url:base,headers})
+ const entry=list.json().data[0]
+ console.log("CHECK upload",doc.statusCode,list.statusCode,list.json().data.length)
+ const link=new URL(entry.imageUrl)
+ const read=await app.inject({method:"GET",url:link.pathname+link.search})
+ console.log("CHECK read",read.statusCode,read.rawPayload.equals(png))
+ const del=await app.inject({method:"DELETE",url:base+"/"+entry.id,headers})
+ const empty=await app.inject({method:"GET",url:base,headers})
+ const again=await app.inject({method:"GET",url:link.pathname+link.search})
+ console.log("CHECK delete",del.statusCode,empty.json().data.length,again.statusCode)
+ const scan=await post("/api/guests/scan-id")
+ const fields=scan.json().data?.fields||{}
+ console.log("CHECK OCR",scan.statusCode,fields.firstName==="Mira",fields.lastName==="Test",fields.dateOfBirth==="1994-02-12",fields.documentNumber==="0000000000")
+ expect.soft(fields.firstName).toBe("Mira")
+ expect.soft(fields.dateOfBirth).toBe("1994-02-12")
+ }finally{await prisma.tenant.deleteMany({where:{slug}});await app.close()}
+},120000)

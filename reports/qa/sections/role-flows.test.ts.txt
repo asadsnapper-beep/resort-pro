@@ -1,0 +1,46 @@
+import {vi} from "vitest"
+vi.mock("../../src/jobs/ical-sync",async importOriginal=>({...await importOriginal<object>(),syncCalendarsForRoom:vi.fn(async()=>[])}))
+import {it,expect} from "vitest"
+import {buildApp} from "../../src/app"
+import {prisma} from "@resort-pro/database"
+import {verifyOwnerAndLogin} from "../helpers/auth"
+it("round trips independent section fixtures",async()=>{
+ if(new URL(process.env.DATABASE_URL!).pathname!=="/qa_sections_roundtrip")throw Error("use isolated QA database")
+ const app=await buildApp(),slug="parts-"+Date.now(),email=slug+"@example.test",password="Demo!"+slug
+ try{
+ const reg=await app.inject({method:"POST",url:"/api/auth/register",payload:{resortName:"QA Resort",slug,firstName:"QA",lastName:"Owner",email,password}})
+ expect(reg.statusCode).toBe(201)
+ const tenantId=reg.json().data.tenant.id
+ const token=await verifyOwnerAndLogin(app,{tenantId,email,password,slug})
+ await prisma.tenant.update({where:{id:tenantId},data:{plan:"ENTERPRISE",planStatus:"active"}})
+ await prisma.tenantFeatureFlag.updateMany({where:{tenantId},data:{enabled:true}})
+ const headers={authorization:"Bearer "+token},name="QA Lodge",today=new Date().toISOString(),ids:Record<string,string>={}
+
+
+ const owner=await prisma.user.findFirstOrThrow({where:{tenantId}})
+ const feedback=await app.inject({method:"POST",url:"/site/"+slug+"/feedback",payload:{name,email:"guest"+email,type:"COMPLAINT",subject:"QA complaint",message:"Room service"}})
+ const ticket=await prisma.supportTicket.findFirstOrThrow({where:{tenantId}})
+ console.log("CHECK feedback",feedback.statusCode,ticket.category,ticket.priority,ticket.status)
+ const paths=["dashboard","dashboard/analytics","rooms","bookings","guests","tickets","housekeeping","food-orders","staff","website","billing/status","reports/daily"]
+ for(const role of ["OWNER","MANAGER","RECEPTIONIST","STAFF","CHEF","MARKETER","DEVELOPER","SHAREHOLDER"] as const){
+ let auth=token
+ if(role!=="OWNER"){
+ const login=role.toLowerCase()+email
+ await prisma.user.create({data:{tenantId,email:login,firstName:"QA",lastName:role,role,passwordHash:owner.passwordHash}})
+ auth=await verifyOwnerAndLogin(app,{tenantId,email:login,slug,password})
+ }
+ const headers={authorization:"Bearer "+auth},codes=[]
+ for(const path of paths){
+ const res=await app.inject({method:"GET",url:"/api/"+path,headers})
+ codes.push(res.statusCode)
+ }
+ console.log("CHECK role",role,codes.join(","))
+ if(["OWNER","MANAGER","RECEPTIONIST"].includes(role)){
+ const res=await app.inject({method:"POST",url:"/api/tickets/"+ticket.id+"/messages",headers,payload:{message:"We are checking"}})
+ const detail=await app.inject({method:"GET",url:"/api/tickets/"+ticket.id,headers})
+ console.log("CHECK reply",role,res.statusCode,detail.statusCode,detail.json().data?.messages?.length)
+ expect.soft(res.statusCode).toBe(201)
+ }
+ }
+ }finally{await prisma.tenant.deleteMany({where:{slug}});await app.close()}
+},120000)

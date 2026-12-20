@@ -1,0 +1,45 @@
+import {signAdmin} from "../helpers/auth"
+import {vi} from "vitest"
+vi.mock("../../src/jobs/ical-sync",async importOriginal=>({...await importOriginal<object>(),syncCalendarsForRoom:vi.fn(async()=>[])}))
+import {it,expect} from "vitest"
+import {buildApp} from "../../src/app"
+import {prisma} from "@resort-pro/database"
+import {verifyOwnerAndLogin} from "../helpers/auth"
+it("round trips independent section fixtures",async()=>{
+ if(new URL(process.env.DATABASE_URL!).pathname!=="/qa_sections_roundtrip")throw Error("use isolated QA database")
+ const app=await buildApp(),slug="parts-"+Date.now(),email=slug+"@example.test",password="Demo!"+slug
+ try{
+ const reg=await app.inject({method:"POST",url:"/api/auth/register",payload:{resortName:"QA Resort",slug,firstName:"QA",lastName:"Owner",email,password}})
+ expect(reg.statusCode).toBe(201)
+ const tenantId=reg.json().data.tenant.id
+ const token=await verifyOwnerAndLogin(app,{tenantId,email,password,slug})
+ await prisma.tenant.update({where:{id:tenantId},data:{plan:"ENTERPRISE",planStatus:"active"}})
+ await prisma.tenantFeatureFlag.updateMany({where:{tenantId},data:{enabled:true}})
+ const headers={authorization:"Bearer "+token},name="QA Lodge",today=new Date().toISOString(),ids:Record<string,string>={}
+
+
+ const admin=await signAdmin(app,{email:"admin"+email,role:"SUPER_ADMIN"})
+ const act=(method:any,path:string,payload?:any)=>app.inject({method,url:"/api/admin/"+path,headers:{authorization:"Bearer "+admin.token},payload})
+ let annId=""
+ try{
+ for(const [path,want] of [["tenants?search="+slug+"&plan=ENTERPRISE",true],["tenants?search="+slug+"&plan=FREE",false],["users?search="+email+"&role=OWNER",true],["users?search="+email+"&role=STAFF",false],["tenants/"+tenantId,true],["export/tenants-csv",true],["tenants/"+tenantId+"/export",true]] as const){
+ const r=await act("GET",path)
+ console.log("CHECK",path.split("?")[0].replace(tenantId,"id"),r.statusCode,r.body.includes(slug),want)
+ expect.soft(r.body.includes(slug)).toBe(want)
+ }
+ const ann=await act("POST","announcements",{title:slug,body:"QA only",targetPlans:["ENTERPRISE"]})
+ annId=ann.json().data.id
+ for(const plan of ["ENTERPRISE","STARTER","ENTERPRISE"]){
+ const save=await act("PATCH","tenants/"+tenantId,{plan})
+ const read=await act("GET","tenants/"+tenantId)
+ const visible=await app.inject({method:"GET",url:"/api/tenant/announcements",headers})
+ console.log("CHECK plan",plan,save.statusCode,read.json().data?.plan,visible.statusCode,visible.body.includes(annId))
+ expect.soft(visible.body.includes(annId)).toBe(plan==="ENTERPRISE")
+ }
+ const del=await act("DELETE","announcements/"+annId)
+ const list=await app.inject({method:"GET",url:"/api/tenant/announcements",headers})
+ const audit=await act("GET","audit-log?adminEmail="+encodeURIComponent("admin"+email))
+ console.log("CHECK audit",del.statusCode,list.body.includes(annId),audit.statusCode,audit.body.includes(annId),audit.body.includes(tenantId))
+ }finally{if(annId)await prisma.platformAnnouncement.deleteMany({where:{id:annId}});await prisma.adminUser.deleteMany({where:{id:admin.adminUserId}})}
+ }finally{await prisma.tenant.deleteMany({where:{slug}});await app.close()}
+},120000)

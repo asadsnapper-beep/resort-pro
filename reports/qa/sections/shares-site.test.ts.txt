@@ -1,0 +1,44 @@
+import {it,expect} from "vitest"
+import {buildApp} from "../../src/app"
+import {prisma} from "@resort-pro/database"
+import {verifyOwnerAndLogin} from "../helpers/auth"
+it("round trips independent section fixtures",async()=>{
+ if(new URL(process.env.DATABASE_URL!).pathname!=="/qa_sections_roundtrip")throw Error("use isolated QA database")
+ const app=await buildApp(),slug="parts-"+Date.now(),email=slug+"@example.test",password="Demo!"+slug
+ try{
+ const reg=await app.inject({method:"POST",url:"/api/auth/register",payload:{resortName:"QA Resort",slug,firstName:"QA",lastName:"Owner",email,password}})
+ expect(reg.statusCode).toBe(201)
+ const tenantId=reg.json().data.tenant.id
+ const token=await verifyOwnerAndLogin(app,{tenantId,email,password,slug})
+ await prisma.tenant.update({where:{id:tenantId},data:{plan:"ENTERPRISE",planStatus:"active"}})
+ await prisma.tenantFeatureFlag.updateMany({where:{tenantId},data:{enabled:true}})
+ const headers={authorization:"Bearer "+token},name="QA Lodge",today=new Date().toISOString(),ids:Record<string,string>={}
+ const owner=await prisma.user.findFirstOrThrow({where:{tenantId}})
+ const investor=await prisma.user.create({data:{tenantId,email:"invest"+email,firstName:"QA",lastName:"Investor",passwordHash:owner.passwordHash,role:"SHAREHOLDER"}})
+ const investorToken=await verifyOwnerAndLogin(app,{tenantId,email:investor.email,slug,password})
+ const read=async(path:string)=>app.inject({method:"GET",url:"/api/shareholders/me"+path,headers:{authorization:"Bearer "+investorToken}})
+ const empty=await read("")
+ const profile=await prisma.shareholderProfile.create({data:{tenantId,userId:investor.id,ownershipPercent:25}})
+ await prisma.payout.create({data:{tenantId,shareholderProfileId:profile.id,amount:45,method:"CASH",paidAt:new Date(),recordedBy:owner.id}})
+ await prisma.payment.create({data:{tenantId,amount:1000,status:"PAID",processedAt:new Date()}})
+ await prisma.expense.create({data:{tenantId,amount:200,description:"Power",category:"UTILITIES",createdBy:owner.id,date:new Date()}})
+ const me=await read(""),paid=await read("/payouts")
+ const later=new Date();later.setUTCDate(1);later.setUTCMonth(later.getUTCMonth()+1)
+ await prisma.expense.create({data:{tenantId,amount:400,description:"Future",category:"UTILITIES",createdBy:owner.id,date:later}})
+ const future=await read("")
+ const summary=await app.inject({method:"GET",url:"/api/shareholders/summary",headers})
+ console.log("CHECK summary",summary.statusCode,summary.json().data.netProfitThisMonth)
+ console.log("CHECK shares",empty.statusCode,me.statusCode,me.json().data?.estimatedShareThisMonth,paid.json().data?.[0]?.amount,future.json().data?.estimatedShareThisMonth)
+ const title="QA sunrise",url="/api/website"
+ const save=await app.inject({method:"PUT",url,headers,payload:{heroTitle:title,aboutText:"QA story"}})
+ const site=await app.inject({method:"GET",url:"/site/"+slug})
+ const edit=await app.inject({method:"PUT",url,headers,payload:{aboutText:"QA story two"}})
+ const reread=await app.inject({method:"GET",url,headers})
+ console.log("CHECK site",save.statusCode,site.statusCode,site.body.includes(title),edit.statusCode,reread.statusCode,reread.body.includes(title),reread.body.includes("QA story two"))
+ const live=await app.inject({method:"GET",url:"/site/"+slug})
+ console.log("CHECK published",live.statusCode,live.body.includes(title),live.body.includes("QA story two"),reread.json().data?.heroTitle)
+ expect.soft(summary.json().data.netProfitThisMonth).toBe(800)
+ expect.soft(future.json().data?.estimatedShareThisMonth).toBe(200)
+ expect(reread.body).toContain(title)
+ }finally{await prisma.tenant.deleteMany({where:{slug}});await app.close()}
+},120000)

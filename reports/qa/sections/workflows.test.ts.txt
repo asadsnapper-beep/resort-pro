@@ -1,0 +1,56 @@
+import {it,expect} from "vitest"
+import {buildApp} from "../../src/app"
+import {prisma} from "@resort-pro/database"
+import {verifyOwnerAndLogin} from "../helpers/auth"
+it("round trips independent section fixtures",async()=>{
+ if(new URL(process.env.DATABASE_URL!).pathname!=="/qa_sections_roundtrip")throw Error("use isolated QA database")
+ const app=await buildApp(),slug="parts-"+Date.now(),email=slug+"@example.test",password="Demo!"+slug
+ try{
+ const reg=await app.inject({method:"POST",url:"/api/auth/register",payload:{resortName:"QA Resort",slug,firstName:"QA",lastName:"Owner",email,password}})
+ expect(reg.statusCode).toBe(201)
+ const tenantId=reg.json().data.tenant.id
+ const token=await verifyOwnerAndLogin(app,{tenantId,email,password,slug})
+ await prisma.tenant.update({where:{id:tenantId},data:{plan:"ENTERPRISE",planStatus:"active"}})
+ await prisma.tenantFeatureFlag.updateMany({where:{tenantId},data:{enabled:true}})
+ const headers={authorization:"Bearer "+token},name="QA Lodge",today=new Date().toISOString(),ids:Record<string,string>={}
+ const failures:string[]=[]
+ async function check(id:string,path:string,payload:Record<string,unknown>){
+ const url="/api/"+path
+ const bad=await app.inject({method:"POST",url,headers,payload:{}})
+ const saved=await app.inject({method:"POST",url,headers,payload})
+ const key=saved.json().data?.id
+ const list=await app.inject({method:"GET",url,headers})
+ const read=!!key&&list.body.includes(key)
+ ids[id]=key
+ console.log("ROUND",JSON.stringify({id,path,empty:bad.statusCode,create:saved.statusCode,list:list.statusCode,read}))
+ if(!read||bad.statusCode<400||bad.statusCode>=500||saved.statusCode>=300||list.statusCode!==200)failures.push(id)
+ }
+ await check("RB-02","rooms",{number:"101",name,type:"STANDARD",maxOccupancy:2,basePrice:2500})
+ const roomId=ids["RB-02"]
+ const day=(n:number)=>new Date(Date.now()+n*86400000).toISOString().slice(0,10)
+ await check("RB-08","group-bookings",{name,contactName:name,contactEmail:email,checkIn:day(3),checkOut:day(4)})
+ await check("OP-01","staff",{firstName:"New",lastName:"Hire",email:"s"+email,password,department:"FRONT_DESK",position:"Receptionist",hireDate:day(0),role:"STAFF"})
+ await check("OP-02","housekeeping",{roomId,type:"DAILY",scheduledDate:day(0)})
+ await check("FB-01","menu",{name,price:150,category:"LUNCH"})
+ await check("FB-02","food-orders",{tableNumber:"1",items:[{menuItemId:ids["FB-01"],quantity:2}]})
+ await check("MK-03","marketing/campaigns",{name,channel:"sms",message:"QA draft only"})
+ for(const [id,path,payload] of [
+ ["ST-01","",{name:"QA New Name"}],["ST-02","",{phone:"01700000011",website:"https://example.test",email:"desk@example.test"}],
+ ["ST-02-clear","",{email:"",website:""}],["ST-03","/stay-time-policy",{enabled:true}],
+ ["ST-05","/email-settings",{footerText:"QA test footer"}],["ST-06","/sms-settings",{smsEnabled:false,waEnabled:false,notifLanguage:"bn"}]
+ ] as const){
+ const url="/api/tenant"+path
+ const save=await app.inject({method:"PATCH",url,headers,payload})
+ const list=await app.inject({method:"GET",url,headers})
+ const matches=Object.entries(payload).every(([k,v])=>v===""?!list.json().data[k]:list.json().data[k]===v)
+ console.log("SET",id,save.statusCode,list.statusCode,matches, Object.keys(payload).filter(k=>list.json().data[k]!=null).join(","))
+ if(!matches||save.statusCode!==200)failures.push(id)
+ }
+ for(const [id,path] of Object.entries({"BX-01":"search?q=Lodge","BX-02":"notifications","BX-03":"chat/unread","BX-13":"theme-purchases","ST-10":"tenant/domain/status","ST-11":"tenant/gdpr/export","ST-12":"tenant/enterprise","AC-02":"tenant/referrals","PU-02":"public"})){
+ const url=path==="public"?"/site/"+slug+"/availability?checkIn="+day(1)+"&checkOut="+day(2):"/api/"+path
+ const res=await app.inject({method:"GET",url,headers:path==="public"?{}:headers})
+ console.log("GETQA",id,res.statusCode,["BX-01","PU-02"].includes(id)?res.body.includes(roomId):res.json().success)
+ }
+ expect(failures).toEqual([])
+ }finally{await prisma.tenant.deleteMany({where:{slug}});await app.close()}
+},120000)

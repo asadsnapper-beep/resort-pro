@@ -1,0 +1,61 @@
+import {vi} from "vitest"
+vi.mock("../../src/jobs/ical-sync",async importOriginal=>({...await importOriginal<object>(),syncCalendarsForRoom:vi.fn(async()=>[])}))
+import {it,expect} from "vitest"
+import {buildApp} from "../../src/app"
+import {prisma} from "@resort-pro/database"
+import {verifyOwnerAndLogin} from "../helpers/auth"
+it("round trips independent section fixtures",async()=>{
+ if(new URL(process.env.DATABASE_URL!).pathname!=="/qa_sections_roundtrip")throw Error("use isolated QA database")
+ const app=await buildApp(),slug="parts-"+Date.now(),email=slug+"@example.test",password="Demo!"+slug
+ try{
+ const reg=await app.inject({method:"POST",url:"/api/auth/register",payload:{resortName:"QA Resort",slug,firstName:"QA",lastName:"Owner",email,password}})
+ expect(reg.statusCode).toBe(201)
+ const tenantId=reg.json().data.tenant.id
+ const token=await verifyOwnerAndLogin(app,{tenantId,email,password,slug})
+ await prisma.tenant.update({where:{id:tenantId},data:{plan:"ENTERPRISE",planStatus:"active"}})
+ await prisma.tenantFeatureFlag.updateMany({where:{tenantId},data:{enabled:true}})
+ const headers={authorization:"Bearer "+token},name="QA Lodge",today=new Date().toISOString(),ids:Record<string,string>={}
+
+ const day=(n:number)=>new Date(Date.now()+n*86400000).toISOString().slice(0,10)
+
+ async function call(method:any,path:string,payload?:any){return app.inject({method,url:"/api/"+path,payload,headers})}
+ async function check(id:string,path:string,payload:any){ids[id]=(await call("POST",path,payload)).json().data.id}
+ await check("RB-10","venues",{name,capacity:20})
+ await check("RB-12","vehicles",{name,type:"CAR"})
+ await check("OP-04","assets",{name,category:"FURNITURE"})
+ await check("FB-04","inventory",{name,category:"LINEN",unit:"pcs",currentStock:8,minimumStock:2,unitCost:100})
+ await check("BX-05","lost-found",{description:"Blue umbrella"})
+ await check("BX-10","training",{title:name,scheduledDate:new Date(Date.now()+86400000).toISOString()})
+ await check("BX-11","vendors",{name})
+ await check("BX-12","purchase-orders",{vendorId:ids["BX-11"],items:[{inventoryItemId:ids["FB-04"],quantityOrdered:3,unitCost:100}]})
+ await check("OP-01","staff",{firstName:"New",lastName:"Hire",email:"s"+email,password,department:"FRONT_DESK",position:"Receptionist",hireDate:day(0),role:"STAFF"})
+ const post=(path:string,payload:any)=>call("POST",path,payload),patch=(path:string,payload:any={})=>call("PATCH",path,payload)
+ const po="purchase-orders/"+ids["BX-12"]
+ await patch(po+"/send")
+ for(const q of [1,2]){
+ const r=await post(po+"/receive",{items:[{inventoryItemId:ids["FB-04"],quantityReceived:q}]})
+ const order=(await call("GET",po)).json().data
+ const stock=await prisma.inventoryItem.findUniqueOrThrow({where:{id:ids["FB-04"]}})
+ console.log("CHECK receive",q,r.statusCode,order.status,Number(stock.currentStock))
+ }
+ for(const [i,startTime,endTime,guestCount] of [[3,"10:00","12:00",10],[3,"11:00","13:00",10],[3,"12:00","14:00",10],[4,"14:00","12:00",10],[5,"10:00","12:00",21]] as const){
+ const r=await post("venues/bookings",{venueId:ids["RB-10"],clientName:name,clientPhone:"01700000000",date:day(i),startTime,endTime,guestCount,baseAmount:200})
+ console.log("CHECK venue",i,startTime,guestCount,r.statusCode)
+ if(i!==3)expect.soft(r.statusCode).toBeGreaterThanOrEqual(400)
+ }
+ let first=""
+ for(const [start,end] of [[1,3],[2,4],[3,5]]){
+ const r=await post("vehicles/rentals",{vehicleId:ids["RB-12"],guestName:name,startAt:day(start)+"T10:00:00.000Z",endAt:day(end)+"T10:00:00.000Z"})
+ console.log("CHECK rental",start,end,r.statusCode)
+ if(start===1)first=r.json().data.id
+ }
+ for(const x of ["out","return","return"])console.log("CHECK vehicle",x,(await patch("vehicles/rentals/"+first+"/"+x)).statusCode)
+ const training="training/"+ids["BX-10"]
+ for(let i=0;i<2;i++)console.log("CHECK invite",(await post(training+"/invite",{staffIds:[ids["OP-01"]]})).statusCode)
+ const att=await patch(training+"/attendees/"+ids["OP-01"],{status:"ATTENDED"})
+ const people=(await call("GET",training)).json().data.attendees
+ console.log("CHECK attended",att.statusCode,people.length,people[0]?.status)
+ for(const who of ["One","Two"])console.log("CHECK claim",who,(await patch("lost-found/"+ids["BX-05"]+"/claim",{claimedBy:who})).statusCode)
+ for(const status of ["IN_REPAIR","RETIRED"]){const r=await patch("assets/"+ids["OP-04"],{status});console.log("CHECK asset",r.statusCode,(await prisma.asset.findUniqueOrThrow({where:{id:ids["OP-04"]}})).status)}
+ }finally{await prisma.tenant.deleteMany({where:{slug}});await app.close()}
+},120000)

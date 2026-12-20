@@ -1,0 +1,39 @@
+import {vi} from "vitest"
+vi.mock("../../src/jobs/ical-sync",async importOriginal=>({...await importOriginal<object>(),syncCalendarsForRoom:vi.fn(async()=>[])}))
+import {it,expect} from "vitest"
+import {buildApp} from "../../src/app"
+import {prisma} from "@resort-pro/database"
+import {verifyOwnerAndLogin} from "../helpers/auth"
+it("round trips independent section fixtures",async()=>{
+ if(new URL(process.env.DATABASE_URL!).pathname!=="/qa_sections_roundtrip")throw Error("use isolated QA database")
+ const app=await buildApp(),slug="parts-"+Date.now(),email=slug+"@example.test",password="Demo!"+slug
+ try{
+ const reg=await app.inject({method:"POST",url:"/api/auth/register",payload:{resortName:"QA Resort",slug,firstName:"QA",lastName:"Owner",email,password}})
+ expect(reg.statusCode).toBe(201)
+ const tenantId=reg.json().data.tenant.id
+ const token=await verifyOwnerAndLogin(app,{tenantId,email,password,slug})
+ await prisma.tenant.update({where:{id:tenantId},data:{plan:"ENTERPRISE",planStatus:"active"}})
+ await prisma.tenantFeatureFlag.updateMany({where:{tenantId},data:{enabled:true}})
+ const headers={authorization:"Bearer "+token},name="QA Lodge",today=new Date().toISOString(),ids:Record<string,string>={}
+
+
+ for(let j=0;j<10;j++)await prisma.guest.createMany({data:Array.from({length:500},(_,i)=>({tenantId,firstName:"Test",lastName:"Guest"+(500*j+i),email:"g"+(500*j+i)+"@example.test",createdAt:new Date(Date.now()+500*j+i)}))})
+ for(const [label,url,count] of [
+ ["first","/api/guests?limit=25",25],["last","/api/guests?page=200&limit=25",25],
+ ["exact","/api/guests?search=g4999%40example.test",1],["empty","/api/guests?search=MissingQA",0],
+ ["analytics","/api/dashboard/analytics",-1]] as const){
+ const sample:number[]=[];let errors=0
+ async function run(){
+ const start=performance.now(),r=await app.inject({method:"GET",url,headers})
+ sample.push(performance.now()-start)
+ if(r.statusCode!==200||count>=0&&r.json().data?.length!==count)errors++
+ }
+ await run()
+ const cold=sample.pop()
+ for(let n=0;n<5;n++)await Promise.all([run(),run(),run(),run()])
+ sample.sort((a,b)=>a-b)
+ console.log("CHECK",label,Math.round(cold!),Math.round(sample[9]),Math.round(sample[18]),Math.round(sample[19]),errors)
+ expect.soft(errors).toBe(0)
+ }
+ }finally{await prisma.tenant.deleteMany({where:{slug}});await app.close()}
+},120000)

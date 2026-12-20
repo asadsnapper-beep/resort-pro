@@ -1,0 +1,240 @@
+import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import type { FastifyInstance } from 'fastify';
+import bcrypt from 'bcryptjs';
+import { buildApp } from '../../src/app';
+import { prisma } from '@resort-pro/database';
+import { verifyOwnerAndLogin } from '../helpers/auth';
+import { applyPlanFlagsToTenant } from '../../src/utils/entitlement';
+import { awardPoints, redeemPoints } from '../../src/services/loyalty';
+
+if (new URL(process.env.DATABASE_URL!).pathname !== '/qa_sections_roundtrip') throw Error('Use the isolated QA database')
+
+let app: FastifyInstance;
+const run = `loyalty-qa-${Date.now()}`;
+const password = 'TestPass123!';
+let tenantId: string;
+let ownerToken: string;
+let receptionistToken: string;
+let marketerToken: string;
+
+const headers = (token = ownerToken) => ({ Authorization: `Bearer ${token}` });
+const json = (res: { body: string }) => JSON.parse(res.body);
+
+async function makeGuest(label: string) {
+  return prisma.guest.create({
+    data: {
+      tenantId,
+      firstName: label,
+      lastName: 'Loyalty',
+      email: `${label.toLowerCase()}-${Date.now()}-${Math.random()}@example.test`,
+    },
+  });
+}
+
+async function loginRole(role: 'RECEPTIONIST' | 'MARKETER') {
+  const email = `${role.toLowerCase()}-${run}@example.test`;
+  await prisma.user.create({
+    data: {
+      tenantId,
+      email,
+      passwordHash: await bcrypt.hash(password, 10),
+      firstName: role,
+      lastName: 'QA',
+      role,
+      emailVerifiedAt: new Date(),
+    },
+  });
+  const res = await app.inject({
+    method: 'POST',
+    url: '/api/auth/login',
+    payload: { email, password, slug: run },
+  });
+  expect(res.statusCode).toBe(200);
+  return json(res).data.token as string;
+}
+
+beforeAll(async () => {
+  app = await buildApp();
+  await app.ready();
+  const reg = await app.inject({
+    method: 'POST',
+    url: '/api/auth/register',
+    payload: {
+      resortName: 'Loyalty Adversarial QA',
+      slug: run,
+      firstName: 'Owner',
+      lastName: 'QA',
+      email: `owner-${run}@example.test`,
+      password,
+    },
+  });
+  expect(reg.statusCode).toBe(201);
+  tenantId = json(reg).data.tenant.id;
+  ownerToken = await verifyOwnerAndLogin(app, {
+    tenantId,
+    email: `owner-${run}@example.test`,
+    password,
+    slug: run,
+  });
+  await prisma.tenant.update({
+    where: { id: tenantId },
+    data: { plan: 'ENTERPRISE', planStatus: 'active', currency: 'BDT' },
+  });
+  await applyPlanFlagsToTenant(tenantId, 'ENTERPRISE');
+  receptionistToken = await loginRole('RECEPTIONIST');
+  marketerToken = await loginRole('MARKETER');
+  await prisma.loyaltyProgram.upsert({
+    where: { tenantId },
+    update: { isEnabled: true },
+    create: { tenantId, isEnabled: true },
+  });
+}, 40000);
+
+afterAll(async () => {
+  if (tenantId) await prisma.tenant.deleteMany({ where: { id: tenantId } });
+  await app.close();
+});
+
+describe('GU-02 loyalty adversarial behavior', () => {
+  it('shows the nav/API contract gap: Marketer is refused every loyalty read', async () => {
+    const res = await app.inject({ method: 'GET', url: '/api/loyalty/program', headers: headers(marketerToken) });
+    expect(res.statusCode).toBe(403);
+  });
+
+  it('lets Receptionist change financial earn/redemption rules', async () => {
+    const res = await app.inject({
+      method: 'PATCH', url: '/api/loyalty/program', headers: headers(receptionistToken),
+      payload: { pointsPerDollar: 777, redemptionRate: 1 },
+    });
+    expect(res.statusCode).toBe(200);
+    expect(json(res).data.pointsPerDollar).toBe(777);
+    expect(json(res).data.redemptionRate).toBe(1);
+  });
+
+  it('accepts contradictory tier thresholds and assigns a misleading tier', async () => {
+    const settings = await app.inject({
+      method: 'PATCH', url: '/api/loyalty/program', headers: headers(),
+      payload: { bronzeThreshold: 1000, silverThreshold: 5000, goldThreshold: 100, platinumThreshold: 50 },
+    });
+    expect(settings.statusCode).toBe(200);
+    const guest = await makeGuest('Threshold');
+    const award = await app.inject({
+      method: 'POST', url: `/api/loyalty/accounts/${guest.id}/award`, headers: headers(),
+      payload: { points: 60, description: 'Threshold probe' },
+    });
+    expect(award.statusCode).toBe(200);
+    expect(json(award).data.tier).toBe('PLATINUM');
+  });
+
+  it('loses points under simultaneous awards while recording every ledger row', async () => {
+    const guest = await makeGuest('AwardRace');
+    await Promise.all(Array.from({ length: 20 }, (_, i) =>
+      awardPoints(tenantId, guest.id, 10, `Concurrent award ${i}`),
+    ));
+    const account = await prisma.loyaltyAccount.findUniqueOrThrow({ where: { guestId: guest.id } });
+    const tx = await prisma.loyaltyTransaction.findMany({ where: { accountId: account.id } });
+    expect(tx).toHaveLength(20);
+    expect(tx.reduce((sum, row) => sum + row.points, 0)).toBe(200);
+    expect(account.points).not.toBe(200);
+  });
+
+  it('permits simultaneous redemptions to drive the balance below zero', async () => {
+    const guest = await makeGuest('RedeemRace');
+    const account = await prisma.loyaltyAccount.create({
+      data: { tenantId, guestId: guest.id, points: 100, lifetimePoints: 100 },
+    });
+    const results = await Promise.allSettled([
+      redeemPoints(tenantId, guest.id, 80, 'Concurrent redeem A'),
+      redeemPoints(tenantId, guest.id, 80, 'Concurrent redeem B'),
+    ]);
+    expect(results.every(r => r.status === 'fulfilled')).toBe(true);
+    const fresh = await prisma.loyaltyAccount.findUniqueOrThrow({ where: { id: account.id } });
+    expect(fresh.points).toBe(-60);
+  });
+
+  it('records a larger negative adjustment than was actually removed', async () => {
+    const guest = await makeGuest('AdjustLedger');
+    const account = await prisma.loyaltyAccount.create({
+      data: { tenantId, guestId: guest.id, points: 100, lifetimePoints: 100 },
+    });
+    const res = await app.inject({
+      method: 'POST', url: `/api/loyalty/accounts/${guest.id}/adjust`, headers: headers(),
+      payload: { points: -500, description: 'Correction' },
+    });
+    expect(res.statusCode).toBe(200);
+    expect(json(res).data.points).toBe(0);
+    const tx = await prisma.loyaltyTransaction.findFirstOrThrow({ where: { accountId: account.id } });
+    expect(tx.points).toBe(-500);
+  });
+
+  it('redeems points but applies no discount to the referenced booking or invoice', async () => {
+    const guest = await makeGuest('NoDiscount');
+    const room = await prisma.room.create({
+      data: { tenantId, number: `L-${Date.now()}`, name: 'Loyalty Room', type: 'DELUXE', basePrice: 1000, maxOccupancy: 2 },
+    });
+    const booking = await prisma.booking.create({
+      data: {
+        tenantId, guestId: guest.id, roomId: room.id,
+        checkIn: new Date('2029-01-01'), checkOut: new Date('2029-01-02'),
+        status: 'CONFIRMED', totalAmount: 1000, paidAmount: 0,
+        confirmationNo: `LOY-${Date.now()}`,
+      },
+    });
+    await prisma.loyaltyAccount.create({
+      data: { tenantId, guestId: guest.id, points: 1000, lifetimePoints: 1000 },
+    });
+    const res = await app.inject({
+      method: 'POST', url: `/api/loyalty/accounts/${guest.id}/redeem`, headers: headers(),
+      payload: { points: 100, description: 'Booking discount', bookingId: booking.id },
+    });
+    expect(res.statusCode).toBe(200);
+    expect(json(res).data.discountAmount).toBeGreaterThan(0);
+    const fresh = await prisma.booking.findUniqueOrThrow({ where: { id: booking.id } });
+    expect(Number(fresh.totalAmount)).toBe(1000);
+    expect(await prisma.invoice.count({ where: { bookingId: booking.id } })).toBe(0);
+    expect(await prisma.payment.count({ where: { bookingId: booking.id } })).toBe(0);
+  });
+
+  it('omits the transaction count required by the member drawer', async () => {
+    const guest = await makeGuest('MissingCount');
+    await awardPoints(tenantId, guest.id, 10, 'Count probe');
+    const res = await app.inject({ method: 'GET', url: `/api/loyalty/accounts/${guest.id}`, headers: headers() });
+    expect(res.statusCode).toBe(200);
+    expect(json(res).data.account._count).toBeUndefined();
+  });
+
+  it('caps history at 50 with no count or pagination contract', async () => {
+    const guest = await makeGuest('HistoryCap');
+    const account = await prisma.loyaltyAccount.create({
+      data: { tenantId, guestId: guest.id, points: 60, lifetimePoints: 60 },
+    });
+    await prisma.loyaltyTransaction.createMany({
+      data: Array.from({ length: 60 }, (_, i) => ({
+        tenantId, accountId: account.id, type: 'EARN' as const, points: 1, description: `History ${i}`,
+      })),
+    });
+    const res = await app.inject({ method: 'GET', url: `/api/loyalty/accounts/${guest.id}`, headers: headers() });
+    expect(json(res).data.account.transactions).toHaveLength(50);
+    expect(json(res).data.transactionTotal).toBeUndefined();
+  });
+
+  it('allows duplicate manual awards for the same booking id', async () => {
+    const guest = await makeGuest('DuplicateBooking');
+    const bookingId = `not-a-real-booking-${Date.now()}`;
+    for (let i = 0; i < 2; i++) {
+      const res = await app.inject({
+        method: 'POST', url: `/api/loyalty/accounts/${guest.id}/award`, headers: headers(),
+        payload: { points: 50, description: 'Same booking', bookingId },
+      });
+      expect(res.statusCode).toBe(200);
+    }
+    const account = await prisma.loyaltyAccount.findUniqueOrThrow({ where: { guestId: guest.id } });
+    expect(account.points).toBe(100);
+    expect(await prisma.loyaltyTransaction.count({ where: { accountId: account.id, bookingId } })).toBe(2);
+  });
+
+  it('turns an invalid tier filter into a server error', async () => {
+    const res = await app.inject({ method: 'GET', url: '/api/loyalty/accounts?tier=DIAMOND', headers: headers() });
+    expect(res.statusCode).toBe(500);
+  });
+});
