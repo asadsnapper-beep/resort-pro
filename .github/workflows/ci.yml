@@ -211,9 +211,7 @@ jobs:
   # ── Layer 2: E2E Role Tests (Playwright) ───────────────────────────────────
   e2e-tests:
     name: E2E Role Tests
-    # Playwright 1.59.1 cannot install browser dependencies on Ubuntu 26.04.
-    # Pin this job until the Playwright upgrade is tested on a newer runner.
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     needs: api-tests          # only run E2E if API tests pass
 
 
@@ -289,6 +287,15 @@ jobs:
         run: node dist/index.js &
         env:
           PORT: 4000
+          # Every request in this job comes from the one runner, and a browser
+          # test is a stream of dashboard loads — around sixty in ninety
+          # seconds, each firing a dozen parallel calls. The production ceiling
+          # of 300/min was refusing hundreds of them per run; they mostly hit
+          # widgets nothing asserted on, so the suite stayed green by luck
+          # until a CRM test asserted on data whose request was the one
+          # refused. Raised only here. The limiter is unchanged everywhere
+          # else, and src/app.ts ignores a value that is not a positive number.
+          RATE_LIMIT_MAX: 100000
 
       - name: Start background worker
         working-directory: apps/api
@@ -318,13 +325,38 @@ jobs:
         # enough to actually run.
         run: pnpm exec playwright install --with-deps chromium webkit
 
-      - name: Run E2E role tests
+      - name: Run E2E tests
         working-directory: apps/web
         # landing.spec.ts is here too now. It was excluded while its assertions
         # described copy that had been replaced, so it failed on every run and
         # nobody could have told a real break from the rot. Rewritten against
         # the page that is served, so it can hold the gate again.
-        run: pnpm exec playwright test tests/e2e/roles.spec.ts tests/e2e/landing.spec.ts --reporter=github
+        #
+        # crm.spec.ts joins them because the CRM had no browser coverage in CI
+        # at all (CRM QA 2026-10-07, finding 014) — writing the spec without
+        # listing it here would have left the gate exactly as open as before.
+        # It reads the seeded demo tenant, which is why the seed step above
+        # must stay without continue-on-error in this job.
+        #
+        # room-modal-mobile.spec.ts likewise. It measures that Add Room's
+        # fields stay inside the modal on an iPhone (Room Management QA
+        # 2026-10-28, RM-009) — a layout regression no unit test can see,
+        # and one this list is the only thing that would catch.
+        #
+        # room-dialog-a11y.spec.ts is the same argument for behaviour instead
+        # of layout: dialog roles, label associations, Escape, and focus kept
+        # inside the overlay (RM-010). Two of those assertions pass on Chrome
+        # and fail on WebKit — the focus trap had to be rewritten twice before
+        # Mobile Safari agreed with it — so it earns its place in a list that
+        # runs both projects.
+        #
+        # auth.spec.ts and dashboard.spec.ts were never listed here at all.
+        # Sixteen test runs that pass and guarded nothing, for as long as this
+        # list has existed (RM-013). Listing them is the whole fix; they
+        # needed no changes. The `e2e-spec-list` job below now fails the build
+        # if a spec file is ever outside this list again without a stated
+        # reason, because every addition above was somebody noticing by hand.
+        run: pnpm exec playwright test tests/e2e/roles.spec.ts tests/e2e/landing.spec.ts tests/e2e/crm.spec.ts tests/e2e/website-builder.spec.ts tests/e2e/room-modal-mobile.spec.ts tests/e2e/room-dialog-a11y.spec.ts tests/e2e/auth.spec.ts tests/e2e/dashboard.spec.ts --reporter=github
 
       - name: Upload Playwright report on failure
         if: failure()
@@ -471,3 +503,32 @@ jobs:
 
       - name: Assert the backup can reach the application's database
         run: node scripts/check-backup-credentials.mjs --show
+
+  # ── Every E2E spec is run, or excluded for a stated reason ──────────────────
+  #
+  # The E2E job names its specs one path at a time, so a new file is never
+  # executed and a renamed one stops being executed — silently, with a green
+  # build. Three specs had to be noticed and added by hand before this existed,
+  # and two more (auth, dashboard) were outside the list for months: sixteen
+  # passing test runs that guarded nothing. (Room Management QA, RM-013.)
+  #
+  # Its own job rather than a step in e2e-tests, because that job waits on the
+  # API tests: a forgotten spec should be reported in seconds, not ten minutes.
+  #
+  # Plain node, no dependencies — so, like the jobs above, it must not touch
+  # the package-manager cache.
+  e2e-spec-list:
+    name: E2E spec list complete
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: '20'
+          package-manager-cache: false
+
+      - name: Assert no spec file is invisible to CI
+        run: node scripts/check-e2e-spec-list.mjs

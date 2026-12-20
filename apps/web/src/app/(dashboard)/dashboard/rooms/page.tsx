@@ -10,10 +10,12 @@ import { ConfirmModal } from '@/components/ui/modal';
 import { RoomModal } from '@/components/rooms/RoomModal';
 import { RoomDetailSheet } from '@/components/rooms/RoomDetailSheet';
 import { formatCurrency } from '@/lib/utils';
+import { useCurrency } from '@/hooks/use-currency';
 import { toast } from '@/hooks/use-toast';
 import { Plus, BedDouble, Users, Search, ChevronLeft, ChevronRight } from 'lucide-react';
 import { PageShell, PageHeader } from '@/components/patterns';
-import type { Room } from '@resort-pro/types';
+import { canRoom, type Room, type RoomBlockerReport } from '@resort-pro/types';
+import { useAuthStore } from '@/store/auth';
 import { useRoomTypeLabels } from '@/hooks/use-room-type-labels';
 
 interface RoomWithBooking extends Room {
@@ -22,6 +24,8 @@ interface RoomWithBooking extends Room {
     checkIn: string; checkOut: string; adults: number; children: number;
     guest: { id: string; firstName: string; lastName: string; email: string; phone?: string };
   } | null;
+  /** Only `GET /rooms/:id` reports this; the list endpoint does not. */
+  blocker?: RoomBlockerReport | null;
 }
 
 const ROOM_TYPE_LABELS: Record<string, string> = {
@@ -61,6 +65,17 @@ const stats_default = { total: 0, available: 0, occupied: 0, cleaning: 0, mainte
 
 export default function RoomsPage() {
   const queryClient = useQueryClient();
+  /**
+   * The API refuses create, edit and delete for a Receptionist, and this page
+   * used to offer all three anyway — so the journey was "fill the whole form,
+   * then read a 403". The policy is not restated here; `ROOM_CAPABILITIES` in
+   * @resort-pro/types is the same table `requireRole` is given.
+   * (Room Management QA 2026-10-28, RM-005.)
+   */
+  const { user } = useAuthStore();
+  const canCreate = canRoom(user?.role, 'create');
+  // The resort's own currency, not formatCurrency's BDT default.
+  const { currency } = useCurrency();
   const { resolvedTheme } = useTheme();
   const { getLabel: getRoomTypeLabel } = useRoomTypeLabels();
   const isDark = resolvedTheme === 'dark';
@@ -103,7 +118,39 @@ export default function RoomsPage() {
   const invalidate = () => {
     queryClient.invalidateQueries({ queryKey: ['rooms'] });
     queryClient.invalidateQueries({ queryKey: ['rooms-stats'] });
+    // A room's property assignment changes that property's room count and its
+    // status tally, both of which /properties returns.
+    queryClient.invalidateQueries({ queryKey: ['properties'] });
   };
+
+  /**
+   * Re-read the room the sheet is showing.
+   *
+   * `GET /rooms/:id` carries what the list does not: the current booking, and
+   * the blocker the Change Status buttons are filtered by. Patching the status
+   * in place was enough while nothing was filtered on — but setting a room to
+   * Maintenance opens a ticket, and a stale blocker then goes on offering the
+   * Available the endpoint has just started refusing.
+   *
+   * The write below applies only if this room is still the one on screen. That
+   * guard is not new and must not be dropped: the cached row is shown at once
+   * and the full one replaces it when the request lands, and that second write
+   * used to be unconditional — closing the sheet inside that window set the
+   * room to null and the late response **reopened it**. Found by a test that
+   * pressed Escape straight after opening, which failed about one run in three
+   * on Mobile Safari and never on Chrome, because the window is as wide as the
+   * request is slow. It also used to overwrite whichever other room had been
+   * opened in the meantime.
+   */
+  const refreshDetail = async (id: string) => {
+    try {
+      const res = await roomsApi.get(id);
+      const fresh = res.data?.data;
+      if (!fresh) return;
+      setSelectedRoom(prev => (prev?.id === id ? fresh : prev));
+    } catch { /* keep what is on screen */ }
+  };
+
 
   const createMutation = useMutation({
     mutationFn: (data: unknown) => roomsApi.create(data),
@@ -121,8 +168,22 @@ export default function RoomsPage() {
 
   const statusMutation = useMutation({
     mutationFn: ({ id, status }: { id: string; status: string }) => roomsApi.updateStatus(id, status),
-    onSuccess: (_, vars) => { invalidate(); toast({ title: 'Status updated' }); if (selectedRoom) setSelectedRoom(r => r ? { ...r, status: vars.status as Room['status'] } : null); },
-    onError: () => toast({ title: 'Error', description: 'Failed to update status', variant: 'destructive' }),
+    onSuccess: (_, vars) => {
+      invalidate();
+      toast({ title: 'Status updated' });
+      if (selectedRoom) {
+        // The pill moves at once; the blocker catches up from the server.
+        setSelectedRoom(r => r ? { ...r, status: vars.status as Room['status'] } : null);
+        void refreshDetail(vars.id);
+      }
+    },
+    // The server refuses a status that contradicts a checked-in guest, and
+    // says which guest and which booking. Swallowing that for a flat "Failed
+    // to update status" left the front desk with a dead dropdown and no idea
+    // why, so the server's own sentence is shown, like every other mutation
+    // on this page already does.
+    onError: (err: { response?: { data?: { error?: string } } }) =>
+      toast({ title: 'Error', description: err?.response?.data?.error ?? 'Failed to update status', variant: 'destructive' }),
   });
 
   const deleteMutation = useMutation({
@@ -134,7 +195,7 @@ export default function RoomsPage() {
 
   const openDetail = async (room: RoomWithBooking) => {
     setSelectedRoom(room);
-    try { const res = await roomsApi.get(room.id); setSelectedRoom(res.data?.data ?? room); } catch { /* keep cached */ }
+    await refreshDetail(room.id);
   };
 
   const resetFilters = () => { setSearchInput(''); setStatusFilter(''); setTypeFilter(''); setPage(1); };
@@ -146,7 +207,7 @@ export default function RoomsPage() {
         title="Rooms & Villas"
         subtitle="Manage your resort accommodations"
         align="end"
-        actions={
+        actions={canCreate ? (
           <button
             onClick={() => setAddOpen(true)}
             className="flex items-center gap-1.5 rounded-[9px] px-4 py-[9px] text-[13px] font-medium text-[#f8fafc] transition-opacity hover:opacity-80"
@@ -154,7 +215,7 @@ export default function RoomsPage() {
           >
             <Plus className="h-[13px] w-[13px]" strokeWidth={2.5} /> Add Room
           </button>
-        }
+        ) : undefined}
       />
 
       {/* Stats bar — clickable filters */}
@@ -241,13 +302,13 @@ export default function RoomsPage() {
               className="rounded-[8px] border px-4 py-[7px] text-[12.5px] font-medium bg-white dark:bg-white/5" style={{ borderColor: 'var(--rp-border-md)', color: 'var(--rp-text)' }}>
               Clear filters
             </button>
-          ) : (
+          ) : canCreate ? (
             <button onClick={() => setAddOpen(true)}
               className="flex items-center gap-1.5 rounded-[9px] px-4 py-[9px] text-[13px] font-medium text-[#f8fafc]"
               style={{ background: 'var(--rp-btn-accent)' }}>
               <Plus className="h-[13px] w-[13px]" /> Add Room
             </button>
-          )}
+          ) : null}
         </div>
       ) : (
         <>
@@ -256,9 +317,32 @@ export default function RoomsPage() {
               const statusStyle = ROOM_STATUS_PILL[room.status] ?? ROOM_STATUS_PILL.AVAILABLE;
               const typeStyle   = ROOM_TYPE_STYLE[room.type]   ?? ROOM_TYPE_STYLE.STANDARD;
               return (
-                <div key={room.id}
-                  className="group cursor-pointer overflow-hidden rounded-[14px] border transition-shadow hover:shadow-md bg-white dark:bg-white/5" style={{ borderColor: 'var(--rp-border)', boxShadow: '0 1px 6px rgba(0,0,0,0.04)' }}
-                  onClick={() => openDetail(room)}>
+                /*
+                  A `<div>` with an `onClick` is not a control: it is not in
+                  the tab order and Enter does nothing, so the only way into a
+                  room's detail sheet was a mouse. Found while fixing the
+                  sheet's own dialog semantics (RM-010) — and the sheet cannot
+                  hand focus back on close to something that cannot hold it.
+
+                  `role="button"` and `tabIndex` rather than a real `<button>`:
+                  the card contains an <img> and a block of headings, and a
+                  button may not contain that kind of content. Space and Enter
+                  are handled explicitly because only a real button gets them
+                  for free.
+                */
+                <div key={room.id} data-testid="room-card"
+                  role="button" tabIndex={0}
+                  aria-label={`Room ${room.number} — ${room.name}`}
+                  className="group cursor-pointer overflow-hidden rounded-[14px] border transition-shadow hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rp-brand bg-white dark:bg-white/5" style={{ borderColor: 'var(--rp-border)', boxShadow: '0 1px 6px rgba(0,0,0,0.04)' }}
+                  onClick={() => openDetail(room)}
+                  onKeyDown={e => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      // Space scrolls the page otherwise, which on a grid of
+                      // cards moves the one being activated out of view.
+                      e.preventDefault();
+                      openDetail(room);
+                    }
+                  }}>
 
                   {/* Image / placeholder */}
                   {room.images?.[0] ? (
@@ -297,7 +381,7 @@ export default function RoomsPage() {
                         <Users className="h-3.5 w-3.5" /> {room.maxOccupancy}
                       </span>
                       <span className="flex items-center gap-1">
-                        {formatCurrency(Number(room.basePrice))}/night
+                        {formatCurrency(Number(room.basePrice), currency)}/night
                       </span>
                     </div>
 

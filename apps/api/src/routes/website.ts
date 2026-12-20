@@ -4,10 +4,14 @@ import { prisma, Prisma } from '@resort-pro/database';
 import { requireRole } from '../middleware/auth';
 import { ok, validate } from '../utils/response';
 import type { JwtPayload } from '@resort-pro/types';
+import { cleanSectionIds } from '@resort-pro/types';
 import { resolveRate } from './ratePlans';
 import { sendWebBookingEmails } from '../utils/guest-emails';
 import { PENDING_HOLD_MINUTES } from '../utils/booking';
 import { effectiveThemePrice, themeAccessFor } from '../utils/theme-access';
+import { isUnpublishedTheme, verifyThemePreviewSignature } from '../utils/signed-theme-preview';
+import { sellableRoomWhere, unsellableStatusesFor } from '../utils/room-saleability';
+import { parseStayDates } from '../utils/stay-dates';
 
 // Accept absolute http(s) URLs OR site-relative upload paths (/uploads/…) —
 // the app's own ImageUpload produces relative paths, so strict .url() broke saves.
@@ -16,24 +20,63 @@ const imageRef = z.string().refine(
   'Must be an http(s) URL or a site-relative path',
 );
 
+/**
+ * A phone number WhatsApp could actually reach.
+ *
+ * The field took any text at all, and whatever went in was pasted straight
+ * into a `wa.me/` link — so a guest who tapped the button on a resort's own
+ * website landed on an error page, and the resort never heard about the
+ * enquiry they did not get (Website Builder QA 2026-10-28, WB-009).
+ *
+ * Punctuation people type is forgiven rather than refused: spaces, dashes,
+ * brackets and a leading 00 all normalise to the E.164 form wa.me needs.
+ */
+const whatsapp = z.string().trim()
+  .transform((v) => v.replace(/[\s()\-.]/g, '').replace(/^00/, '+'))
+  .refine(
+    (v) => v === '' || /^\+?[1-9]\d{6,14}$/.test(v),
+    'Enter a WhatsApp number with its country code, like +8801712345678',
+  );
+
+/**
+ * Limits that were only ever in the browser.
+ *
+ * The gallery cap, the required hero title and complete testimonials were all
+ * enforced by the form and by nothing else, so anything that was not the form
+ * could publish a website with no title, blank reviews and an unbounded image
+ * array (WB-009). The ceilings are generous — they exist to stop nonsense, not
+ * to argue with a resort about how it describes itself.
+ */
+const GALLERY_MAX = 20;
+
 const websiteSchema = z.object({
-  heroTitle: z.string().optional().default('Welcome'),
-  heroSubtitle: z.string().optional(),
+  // Marked required in the builder with a `*`, and optional here, so an empty
+  // one published a website whose headline was nothing at all. Still optional
+  // in the sense that a save need not mention it; it may just not be blank.
+  heroTitle: z.string().trim()
+    .min(1, 'Hero Title cannot be empty — it is the headline of your website')
+    .max(120, 'Hero Title is too long for a headline (120 characters)')
+    .optional().default('Welcome'),
+  heroSubtitle: z.string().max(300).optional(),
   heroImage: imageRef.optional(),
   aboutTitle: z.string().optional(),
-  aboutText: z.string().optional(),
+  aboutText: z.string().max(5000).optional(),
   aboutImage: imageRef.optional(),
-  galleryImages: z.array(imageRef).optional(),
-  seoTitle: z.string().optional(),
-  seoDescription: z.string().optional(),
+  galleryImages: z.array(imageRef)
+    .max(GALLERY_MAX, `A gallery holds up to ${GALLERY_MAX} photos`)
+    .optional(),
+  seoTitle: z.string().max(70, 'Search engines cut titles off around 70 characters').optional(),
+  seoDescription: z.string().max(200, 'Search engines cut descriptions off around 160 characters').optional(),
   primaryColor: z.string().regex(/^#[0-9A-Fa-f]{6}$/).optional(),
   accentColor: z.string().regex(/^#[0-9A-Fa-f]{6}$/).optional(),
+  // A review with no name and no words is not a review, and the form let one
+  // through to the live site.
   testimonials: z.array(z.object({
-    name: z.string(),
-    text: z.string(),
+    name: z.string().trim().min(1, 'A testimonial needs the guest\'s name').max(80),
+    text: z.string().trim().min(1, 'A testimonial needs something the guest said').max(1000),
     rating: z.number().min(1).max(5),
     avatar: z.string().optional(),
-  })).optional(),
+  })).max(50, 'That is a lot of testimonials — 50 is the limit').optional(),
   templateId: z.string().optional(),
   hiddenSections: z.array(z.string()).optional(),
   sectionOrder: z.array(z.string()).optional(),
@@ -43,7 +86,7 @@ const websiteSchema = z.object({
   twitterUrl: z.string().url().optional().or(z.literal('')),
   tiktokUrl: z.string().url().optional().or(z.literal('')),
   youtubeUrl: z.string().url().optional().or(z.literal('')),
-  whatsappNumber: z.string().optional(),
+  whatsappNumber: whatsapp.optional(),
   tripadvisorUrl: z.string().url().optional().or(z.literal('')),
   googleAnalyticsId: z.string().regex(/^G-[A-Z0-9]+$/).optional().or(z.literal('')),
 });
@@ -60,7 +103,28 @@ export async function websiteRoutes(app: FastifyInstance) {
       // tenantId is @unique on WebsiteContent; the tenant-scoped client does NOT
       // inject it into findUnique, so it must be passed explicitly.
       const content = await db.websiteContent.findUnique({ where: { tenantId } });
-      return ok(content ?? { heroTitle: '', galleryImages: [], testimonials: [], hiddenSections: [] });
+      if (!content) {
+        return ok({ heroTitle: '', galleryImages: [], testimonials: [], hiddenSections: [], themeType: null });
+      }
+
+      // The dashboard's section controls have to match whatever will actually
+      // draw the site. For an uploaded or AI-generated theme that is settled by
+      // the theme's kind, not its key: every one of them is drawn by the same
+      // ConfigThemeRenderer, which has no Amenities section, while the key
+      // itself is bespoke and tells the builder nothing.
+      //
+      // Themes are a shared catalogue rather than tenant data, which is why
+      // this reads the unscoped client — the same way `templateId` is validated
+      // on PUT below. Nothing tenant-owned is selected: only the kind.
+      let themeType: string | null = null;
+      if (content.templateId) {
+        const theme = await prisma.theme.findUnique({
+          where: { key: content.templateId },
+          select: { themeType: true },
+        });
+        themeType = theme?.themeType ?? null;
+      }
+      return ok({ ...content, themeType });
     },
   });
 
@@ -81,14 +145,59 @@ export async function websiteRoutes(app: FastifyInstance) {
         const theme = await prisma.theme.findUnique({
           where: { key: body.templateId },
           select: {
-            key: true, exclusiveToTenantId: true,
+            key: true, exclusiveToTenantId: true, themeStatus: true,
             priceUsd: true, priceBdt: true,
             offerPriceUsd: true, offerPriceBdt: true, offerEndsAt: true,
           },
         });
-        // An unknown key is left alone deliberately: the renderer already falls
-        // back to the default theme for one, and rejecting here would lock out
-        // any tenant sitting on a stale templateId from saving anything at all.
+        // An unknown key is refused, but only when it is a change. The
+        // renderer falls back to the default for one, so what the owner sees
+        // is not the theme the dashboard claims is selected — and the API
+        // accepting it is how that state gets created (Website Builder QA
+        // 2026-10-28, WB-005).
+        //
+        // The exception is the case the old comment was protecting: a tenant
+        // already sitting on a stale key must still be able to save everything
+        // else. Refusing only a *new* unknown key keeps that door open while
+        // closing the one that lets new bad state in.
+        if (!theme) {
+          const current = await db.websiteContent.findUnique({
+            where: { tenantId },
+            select: { templateId: true },
+          });
+          if (current?.templateId !== body.templateId) {
+            return reply.status(400).send({
+              success: false,
+              error: `No template called "${body.templateId}". Pick one from the Template tab.`,
+              code: 'UNKNOWN_TEMPLATE',
+            });
+          }
+        }
+        // An unpublished theme is not on offer. The picker never lists one, so
+        // reaching here means the key came from somewhere else — and selecting
+        // it would put an unfinished design on a real resort's live website,
+        // because the public renderer looks a theme up by key without asking
+        // about its status (deliberately: a tenant whose theme is unpublished
+        // later must not have their site go blank).
+        //
+        // Refused only when it is a change, for that same reason. Treated as
+        // an unknown key rather than a forbidden one: "this is not a theme you
+        // can pick" is the whole truth an owner needs, and confirming that the
+        // key names something real is the part worth not saying.
+        if (theme && isUnpublishedTheme(theme)) {
+          const current = await db.websiteContent.findUnique({
+            where: { tenantId },
+            select: { templateId: true },
+          });
+          if (current?.templateId !== body.templateId) {
+            return reply.status(400).send({
+              success: false,
+              error: `No template called "${body.templateId}". Pick one from the Template tab.`,
+              code: 'UNKNOWN_TEMPLATE',
+            });
+          }
+        }
+
         if (theme) {
           const owned = await prisma.themePurchase.findUnique({
             where: { tenantId_themeKey: { tenantId, themeKey: theme.key } },
@@ -110,10 +219,22 @@ export async function websiteRoutes(app: FastifyInstance) {
         }
       }
 
+      // Section ids arrive from controls the owner cannot type into, so an
+      // unknown or repeated one is this product's mistake rather than theirs.
+      // They are cleaned rather than refused: unknown ids dropped, repeats
+      // kept once, the chosen order preserved. A repeat used to render the
+      // section twice and hand React two children with the same key
+      // (WB-006).
+      const sanitised = {
+        ...body,
+        ...(body.sectionOrder   ? { sectionOrder:   cleanSectionIds(body.sectionOrder) }   : {}),
+        ...(body.hiddenSections ? { hiddenSections: cleanSectionIds(body.hiddenSections) } : {}),
+      };
+
       const content = await db.websiteContent.upsert({
         where: { tenantId },
-        update: body,
-        create: { tenantId, ...body },
+        update: sanitised,
+        create: { tenantId, ...sanitised },
       });
       return ok(content, 'Website updated');
     },
@@ -208,12 +329,58 @@ export async function publicWebsiteRoutes(app: FastifyInstance) {
         },
       });
       if (!theme) return reply.status(404).send({ success: false, error: 'Theme not found' });
+
+      // An unpublished theme's contents are not public. This route had no
+      // filter on `themeStatus` or `isActive` at all, so the full config of an
+      // unreleased design — or a Tier 2 theme's whole HTML and CSS — came back
+      // to anyone who knew the key, with no login. The schema's own words:
+      // DRAFT is "saved, not visible to tenants", PREVIEW is "previewable by
+      // admin only".
+      //
+      // The admin's Preview link still has to work, and it is a plain page in
+      // a new tab that cannot carry an Authorization header, so it carries a
+      // short-lived signature the API minted when it handed the link out. See
+      // utils/signed-theme-preview.ts.
+      //
+      // 404 rather than 403: a refusal that distinguishes "wrong signature"
+      // from "no such theme" would confirm the key exists, which is the one
+      // thing a caller guessing keys is trying to learn.
+      if (isUnpublishedTheme(theme)) {
+        const { exp, sig } = request.query as { exp?: string; sig?: string };
+        if (!verifyThemePreviewSignature(key, exp, sig)) {
+          return reply.status(404).send({ success: false, error: 'Theme not found' });
+        }
+      }
+
       return reply.send({ success: true, data: theme });
     },
   });
 
   // GET /site/:slug — full public resort data
   app.get('/:slug', {
+    // Counted per resort, not per caller.
+    //
+    // The global ceiling keys on the IP, which is right for an authenticated
+    // API: one ceiling per person. This route is read by the Next server
+    // rendering a resort's public website, so from here every visitor of every
+    // tenant site arrives as one address — the web container's. The default
+    // 300/min would therefore be 5 page views per second for the whole fleet.
+    // It did not show while the renderer cached for a minute; it would have
+    // shown the moment it stopped (WB-002), as 429s on resort websites.
+    //
+    // Keying on the slug gives each resort its own ceiling and stops one
+    // resort's traffic from throttling another's. It is deliberately generous
+    // because the handler is two indexed reads of public data. Bounding abuse
+    // per source address for an unauthenticated read belongs at the edge, not
+    // in this process.
+    config: {
+      rateLimit: {
+        max: 600,
+        timeWindow: '1 minute',
+        keyGenerator: (request: { params: unknown }) =>
+          `site:${(request.params as { slug?: string } | undefined)?.slug ?? ''}`,
+      },
+    },
     schema: { tags: ['website'], summary: 'Get public resort website data' },
     handler: async (request, reply) => {
       const { slug } = request.params as { slug: string };
@@ -282,8 +449,10 @@ export async function publicWebsiteRoutes(app: FastifyInstance) {
     email: z.string().email(),
     phone: z.string().optional(),
     roomId: z.string().min(1),
-    checkIn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
-    checkOut: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+    // Shape only; the dates themselves are checked by parseStayDates below,
+    // because a regex cannot tell February from its 31st.
+    checkIn: z.string().min(1),
+    checkOut: z.string().min(1),
     adults: z.number().int().min(1).default(1),
     children: z.number().int().min(0).default(0),
     specialRequests: z.string().optional(),
@@ -298,10 +467,12 @@ export async function publicWebsiteRoutes(app: FastifyInstance) {
       if (!tenant || !tenant.isActive) return reply.status(404).send({ success: false, error: 'Resort not found' });
 
       const body = publicBookSchema.parse(request.body);
-      const checkIn = new Date(body.checkIn);
-      const checkOut = new Date(body.checkOut);
 
-      if (checkOut <= checkIn) return reply.status(400).send({ success: false, error: 'Check-out must be after check-in' });
+      const dates = parseStayDates(body);
+      if (!dates.ok) {
+        return reply.status(400).send({ success: false, error: dates.error, code: dates.code });
+      }
+      const { checkIn, checkOut } = dates;
 
       const room = await prisma.room.findFirst({ where: { id: body.roomId, tenantId: tenant.id, isActive: true } });
       if (!room) return reply.status(404).send({ success: false, error: 'Room not found' });
@@ -607,23 +778,16 @@ export async function publicWebsiteRoutes(app: FastifyInstance) {
     schema: { tags: ['website'], summary: 'Check room availability' },
     handler: async (request, reply) => {
       const { slug } = request.params as { slug: string };
-      const query = request.query as { checkIn?: string; checkOut?: string };
       const tenant = await prisma.tenant.findUnique({ where: { slug } });
       if (!tenant || !tenant.isActive) return reply.status(404).send({ success: false, error: 'Resort not found' });
 
-      if (!query.checkIn || !query.checkOut) {
-        return reply.status(400).send({ success: false, error: 'checkIn and checkOut required' });
+      // Three hand-written checks before this, and they still accepted the
+      // 31st of February. One rule now, the dashboard's (utils/stay-dates.ts).
+      const dates = parseStayDates(request.query);
+      if (!dates.ok) {
+        return reply.status(400).send({ success: false, error: dates.error, code: dates.code });
       }
-
-      const checkIn  = new Date(query.checkIn);
-      const checkOut = new Date(query.checkOut);
-
-      if (isNaN(checkIn.getTime()) || isNaN(checkOut.getTime())) {
-        return reply.status(400).send({ success: false, error: 'Invalid date format for checkIn or checkOut' });
-      }
-      if (checkOut <= checkIn) {
-        return reply.status(400).send({ success: false, error: 'checkOut must be after checkIn' });
-      }
+      const { checkIn, checkOut } = dates;
 
       const bookedRoomIds = await prisma.booking.findMany({
         where: {
@@ -640,7 +804,14 @@ export async function publicWebsiteRoutes(app: FastifyInstance) {
       const bookedIds = bookedRoomIds.map((b) => b.roomId);
 
       const rooms = await prisma.room.findMany({
-        where: { tenantId: tenant.id, isActive: true, status: { not: 'MAINTENANCE' }, id: { notIn: bookedIds } },
+        // Same saleability rule the dashboard's own availability uses — a room
+        // being cleaned right now is not on sale for tonight, whichever side
+        // of the app is asking (utils/room-saleability.ts).
+        where: {
+          tenantId: tenant.id,
+          ...sellableRoomWhere(checkIn, tenant.timezone),
+          id: { notIn: bookedIds },
+        },
         select: { id: true, name: true, type: true, number: true, basePrice: true, maxOccupancy: true, images: true, videos: true, amenities: true, description: true },
         orderBy: { basePrice: 'asc' },
       });
@@ -659,7 +830,7 @@ export async function publicWebsiteRoutes(app: FastifyInstance) {
       // Validate slug
       const tenant = await prisma.tenant.findUnique({
         where: { slug },
-        select: { id: true, isActive: true },
+        select: { id: true, isActive: true, timezone: true },
       });
       if (!tenant || !tenant.isActive) {
         return reply.status(404).send({ success: false, error: 'Resort not found' });
@@ -694,10 +865,14 @@ export async function publicWebsiteRoutes(app: FastifyInstance) {
         where: {
           tenantId: tenant.id,
           isActive: true,
+          // MAINTENANCE rooms are out of order, so they are not part of the
+          // month's inventory at all and must not inflate `total` either. The
+          // statuses that only hold a room *today* are applied per day below,
+          // which is why `status` is selected rather than filtered here.
           status: { not: 'MAINTENANCE' },
           ...(roomTypeFilter ? { type: roomTypeFilter } : {}),
         },
-        select: { id: true },
+        select: { id: true, status: true },
       });
 
       const totalRooms = rooms.length;
@@ -729,6 +904,9 @@ export async function publicWebsiteRoutes(app: FastifyInstance) {
       for (let d = 1; d <= daysInMonth; d++) {
         const dayStart = new Date(year, month - 1, d, 0, 0, 0, 0);
         const dayEnd = new Date(year, month - 1, d, 23, 59, 59, 999);
+        // The same day as a bare calendar date — what room-saleability.ts
+        // compares against, and immune to the server's own timezone.
+        const dayDate = new Date(Date.UTC(year, month - 1, d));
 
         // Count how many rooms are booked on this day
         const bookedRoomIds = new Set<string>();
@@ -739,6 +917,15 @@ export async function publicWebsiteRoutes(app: FastifyInstance) {
           if (checkIn < dayEnd && checkOut > dayStart) {
             bookedRoomIds.add(booking.roomId);
           }
+        }
+
+        // A room being cleaned right now cannot be sold for tonight, so the
+        // calendar may not count it as free either — it would promise a night
+        // that /:slug/availability beside it then refuses to show. Same rule,
+        // same module, and for any day past today it changes nothing.
+        const blockedToday = new Set(unsellableStatusesFor(dayDate, tenant.timezone));
+        for (const room of rooms) {
+          if (blockedToday.has(room.status)) bookedRoomIds.add(room.id);
         }
 
         const booked = bookedRoomIds.size;
@@ -773,6 +960,12 @@ export async function publicWebsiteRoutes(app: FastifyInstance) {
       const themes = await prisma.theme.findMany({
         where: {
           isActive: true,
+          // Already implied: the admin paths keep `isActive` in lockstep with
+          // PUBLISHED, so an unpublished theme is inactive and was excluded by
+          // the line above. Stated anyway, because "not visible to tenants" is
+          // a rule about `themeStatus` and leaving it to be enforced by a
+          // different column is how the two drift apart.
+          themeStatus: 'PUBLISHED',
           // Bespoke themes belong to the tenant that paid for them. Everyone
           // sees the shared catalogue (exclusiveToTenantId = null) plus their
           // own commissioned theme — never someone else's.

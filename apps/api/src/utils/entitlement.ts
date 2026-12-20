@@ -12,7 +12,9 @@
  */
 
 import { prisma } from '@resort-pro/database';
+import { Prisma } from '@prisma/client';
 import { PLAN_PRICING } from '@resort-pro/types';
+import { FLAG_REGISTRY } from './feature-flags';
 
 // ── Types ──────────────────────────────────────────────────────────────────
 
@@ -217,8 +219,17 @@ export async function resolveTenantEntitlement(tenantId: string): Promise<Tenant
   const staffLimit = planConfig?.staffLimit ?? 2;
   const aiMonthlyTokenCap = planConfig?.aiMonthlyTokenCap ?? 0;
 
-  // Start with plan's default flags
+  // Registry defaults first. `defaultOn` means "every tenant has this unless
+  // told otherwise", so it belongs below the plan rather than beside it —
+  // global_search shipped before the flag existed and no plan should have to
+  // list it to keep it. GET /tenant/flags used to apply these on its own,
+  // which is how the two readings of a tenant's flags drifted apart.
   const flags: Record<string, boolean> = {};
+  for (const def of FLAG_REGISTRY) {
+    if (def.defaultOn) flags[def.flag] = true;
+  }
+
+  // Then the plan's own flags
   for (const f of planConfig?.flags ?? []) {
     flags[f] = true;
   }
@@ -266,7 +277,15 @@ export async function applyPlanFlagsToTenant(tenantId: string, planKey: string):
   }
 }
 
-/** Check if tenant has reached room limit */
+/**
+ * How full this tenant's room allowance is, right now.
+ *
+ * A **report**, not a gate. It answers with a count that was true when it was
+ * taken, and anything that creates a room between the answer and the insert
+ * makes it a lie — which is exactly the bug RM-007 describes. Use
+ * `withQuota(tenantId, ROOM_QUOTA, …)` to actually create a room; use this to
+ * draw a progress bar.
+ */
 export async function checkRoomLimit(tenantId: string): Promise<{ allowed: boolean; limit: number; current: number }> {
   const entitlement = await resolveTenantEntitlement(tenantId);
   if (entitlement.roomLimit === -1) return { allowed: true, limit: -1, current: 0 };
@@ -279,7 +298,166 @@ export async function checkRoomLimit(tenantId: string): Promise<{ allowed: boole
   };
 }
 
-/** Check if tenant has reached its property limit. */
+/**
+ * A tenant has reached the number of something its plan pays for.
+ *
+ * Carries the numbers so the route can answer with them rather than asking
+ * again — a second count would be a different moment, and could disagree.
+ */
+export class PlanLimitReached extends Error {
+  constructor(
+    /** The wire code the route answers with, e.g. `ROOM_LIMIT_REACHED`. */
+    readonly code: string,
+    readonly limit: number,
+    readonly current: number,
+    message: string,
+  ) {
+    super(message);
+    this.name = 'PlanLimitReached';
+  }
+}
+
+/**
+ * One plan allowance: where its ceiling is written down, how the rows under it
+ * are counted, and what the owner is told once it is full.
+ */
+export interface PlanQuota {
+  /** Wire code the route answers with. */
+  readonly code: string;
+  /**
+   * Advisory-lock namespace. The number is arbitrary; what matters is that it
+   * differs from the other quotas', so a resort adding a property never
+   * queues behind the same resort adding a room. `hashtext(tenantId)` fills
+   * the lock's second half, which is what keeps two resorts out of each
+   * other's way.
+   */
+  readonly lock: number;
+  /** Which allowance in the resolved entitlement is this quota's ceiling. */
+  readonly limitOf: (entitlement: TenantEntitlement) => number;
+  /** How many the tenant has right now. Counted inside the lock. */
+  readonly count: (client: Prisma.TransactionClient, tenantId: string) => Promise<number>;
+  /** What the owner is told. `limit` is the number their plan allows. */
+  readonly message: (limit: number) => string;
+}
+
+/**
+ * The Free plan allows exactly one property, so "allows 1 properties" is a
+ * string a real customer reads. Plan limits are admin-editable, so any of
+ * these can be 1.
+ */
+const plural = (n: number, one: string, many = `${one}s`) => (n === 1 ? one : many);
+
+export const ROOM_QUOTA: PlanQuota = {
+  code: 'ROOM_LIMIT_REACHED',
+  lock: 21069, // 0x524D, "RM"
+  limitOf: (e) => e.roomLimit,
+  count: (client, tenantId) => client.room.count({ where: { tenantId, isActive: true } }),
+  message: (limit) => `Room limit reached. Your plan allows ${limit} ${plural(limit, 'room')}. Upgrade to add more.`,
+};
+
+export const PROPERTY_QUOTA: PlanQuota = {
+  code: 'PROPERTY_LIMIT_REACHED',
+  lock: 21070,
+  limitOf: (e) => e.propertyLimit,
+  // Property has no isActive column — deleting one deletes the row — so every
+  // row a tenant owns is a property it is using.
+  count: (client, tenantId) => client.property.count({ where: { tenantId } }),
+  message: (limit) => `Property limit reached. Your plan allows ${limit} ${plural(limit, 'property', 'properties')}. Upgrade to add more.`,
+};
+
+export const STAFF_QUOTA: PlanQuota = {
+  code: 'STAFF_LIMIT_REACHED',
+  lock: 21071,
+  limitOf: (e) => e.staffLimit,
+  // Users rather than Staff rows: a seat is somebody who can sign in, and the
+  // owner holds one. Deactivating a staff member hands the seat back, which is
+  // why only the active ones are counted.
+  count: (client, tenantId) => client.user.count({ where: { tenantId, isActive: true } }),
+  message: (limit) => `Staff limit reached. Your plan allows ${limit} staff ${plural(limit, 'seat')}. Upgrade to add more.`,
+};
+
+/**
+ * Do the write with this tenant's count of that thing held still.
+ *
+ * Every ceiling in this file used to be enforced like this:
+ *
+ *     const { allowed } = await checkRoomLimit(tenantId);   // a COUNT
+ *     ...
+ *     await db.room.create({ data: body });                 // an INSERT
+ *
+ * with nothing holding the two together. Every request in flight read the same
+ * count, every one was under the ceiling, and every one inserted: eight
+ * simultaneous creates against a five-room plan left the resort with **ten
+ * rooms**, no error anywhere, and nothing that would ever reconcile it,
+ * because the ceiling is only consulted on the way in. (RM-007.) The property
+ * ceiling measured the same way — eight at once past a five-property plan left
+ * nine — and the staff ceiling has the same shape.
+ *
+ * Unlike a duplicate room number or a duplicate property slug, there is no
+ * database constraint to lean on: "at most five rows with this tenantId" is
+ * not something Postgres can be asked to enforce. So the count and the insert
+ * have to be made one operation.
+ *
+ * **A per-tenant advisory lock rather than Serializable**, which is what the
+ * booking routes use. Both are correct; they fail differently. Serializable
+ * detects this (it is textbook write-skew: each transaction reads rows the
+ * other is about to insert) but it detects it *afterwards*, by aborting the
+ * loser with a serialization failure — so the caller has to be given either a
+ * retry loop or a 409 that means "try again", when the honest answer is a 403
+ * that means "this is as many rooms as your plan has". The lock asks the
+ * question before the work instead: the losers queue, re-count, see the
+ * winner's row, and are told the truth the first time. A burst of eight
+ * produces one 201 and seven 403s, with no retries and no aborted
+ * transactions.
+ *
+ * The lock is per tenant and per quota, so two resorts never wait for each
+ * other and one resort's rooms never wait on its properties; two tenants whose
+ * ids happen to hash alike occasionally will, which costs milliseconds and
+ * changes no answer.
+ *
+ * An unlimited plan takes no lock. There is nothing to count, and turning "no
+ * ceiling" into a queue would be a tax on exactly the customers who pay the
+ * most. It still opens a transaction, so that `write` can rely on being
+ * atomic whatever plan the caller is on — a callback that inserts a user and
+ * then that user's staff row must not be able to leave half of itself behind
+ * on Enterprise only.
+ *
+ * `write` receives a client it must pass `tenantId` to explicitly: this runs
+ * on the unscoped client, as every other transaction in this codebase does,
+ * because the tenant extension does not reach inside `$transaction`.
+ */
+export async function withQuota<T>(
+  tenantId: string,
+  quota: PlanQuota,
+  write: (client: Prisma.TransactionClient) => Promise<T>,
+): Promise<T> {
+  const limit = quota.limitOf(await resolveTenantEntitlement(tenantId));
+  if (limit === -1) return prisma.$transaction((tx) => write(tx));
+
+  return prisma.$transaction(async (tx) => {
+    // Held until this transaction ends, however it ends — commit, rollback or
+    // a connection dropped mid-flight. Nothing has to release it by hand.
+    // `$executeRaw`, not `$queryRaw`: pg_advisory_xact_lock() returns void,
+    // and Prisma cannot deserialize a void column — it fails the request with
+    // a 500 rather than taking the lock.
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(${quota.lock}::int, hashtext(${tenantId})::int)`;
+
+    const current = await quota.count(tx, tenantId);
+    if (current >= limit) {
+      throw new PlanLimitReached(quota.code, limit, current, quota.message(limit));
+    }
+
+    return write(tx);
+  });
+}
+
+/**
+ * How full this tenant's property allowance is, right now.
+ *
+ * A **report**, not a gate, for the same reason as `checkRoomLimit` above: the
+ * count is true when taken and a lie the moment anything else inserts. Create
+ * a property with `withQuota(tenantId, PROPERTY_QUOTA, …)`.
+ */
 export async function checkPropertyLimit(tenantId: string): Promise<{ allowed: boolean; limit: number; current: number }> {
   const entitlement = await resolveTenantEntitlement(tenantId);
   if (entitlement.propertyLimit === -1) return { allowed: true, limit: -1, current: 0 };
@@ -292,7 +470,12 @@ export async function checkPropertyLimit(tenantId: string): Promise<{ allowed: b
   };
 }
 
-/** Check if tenant has reached staff limit */
+/**
+ * How full this tenant's staff allowance is, right now.
+ *
+ * A **report**, not a gate — see `checkRoomLimit`. Add a staff seat with
+ * `withQuota(tenantId, STAFF_QUOTA, …)`.
+ */
 export async function checkStaffLimit(tenantId: string): Promise<{ allowed: boolean; limit: number; current: number }> {
   const entitlement = await resolveTenantEntitlement(tenantId);
   if (entitlement.staffLimit === -1) return { allowed: true, limit: -1, current: 0 };

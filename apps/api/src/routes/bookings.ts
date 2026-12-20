@@ -4,7 +4,9 @@ import { prisma, Prisma } from '@resort-pro/database';
 import { requireAuth, requireRole } from '../middleware/auth';
 import { ok, paginated, parsePageParams, validate } from '../utils/response';
 import { generateConfirmationNo, calculateNights } from '../utils/booking';
+import { parseStayDates } from '../utils/stay-dates';
 import { sendEmail } from '../services/email';
+import { deliveryVerdict } from '../utils/delivery';
 import {
   sendBookingConfirmation,
   sendCheckoutEmail,
@@ -23,18 +25,19 @@ import { round2 } from '../services/billing';
 import { resolveTenantEntitlement } from '../utils/entitlement';
 import { createAdminNotification } from '../utils/notifications';
 import { nextDocumentNumber } from '../utils/sequence';
+import { lockBookingInvoice } from '../utils/invoice-lock';
 import type { JwtPayload } from '@resort-pro/types';
 import { matchAllTerms } from '../utils/search-terms';
 import { notifyBookingConfirmed } from '../services/guest-notifications';
 import { enrollOnBookingConfirmed, enrollOnCheckIn } from '../services/automation';
 
-/** Existing booking payment-status rule, shared by both payment paths. */
-function paymentStatusAfterPayment(newPaid: number, totalAmount: number): 'PAID' | 'PARTIAL' {
-  return newPaid >= totalAmount ? 'PAID' : 'PARTIAL';
-}
-
 /* ── Auto-create invoice when a booking is confirmed ────────────────────── */
-async function autoCreateInvoice(bookingId: string, tenantId: string) {
+/**
+ * Exported because it is one of the two writers of a booking's invoice, and
+ * the test that proves they cannot both write has to drive this one directly:
+ * the routes fire it and forget it, so there is nothing to await from outside.
+ */
+export async function autoCreateInvoice(bookingId: string, tenantId: string) {
   try {
     // Skip if invoice already exists
     const existing = await prisma.invoice.findFirst({ where: { bookingId } });
@@ -84,16 +87,28 @@ async function autoCreateInvoice(bookingId: string, tenantId: string) {
     // findFirst/orderBy:desc approach could collide across tenants.
     const invoiceNumber = await nextDocumentNumber(tenantId, tenant.slug, 'INV');
 
-    await prisma.invoice.create({
-      data: {
-        invoiceNumber, tenantId, bookingId,
-        guestName:  `${booking.guest.firstName} ${booking.guest.lastName}`,
-        guestEmail: booking.guest.email ?? undefined,
-        guestPhone: booking.guest.phone ?? undefined,
-        status: 'DRAFT',
-        subtotal, taxRate, taxAmount: taxAmt, discountAmt: 0, total,
-        items: { create: lineItems as any },
-      },
+    // Written under the booking's invoice lock, not straight in. This runs
+    // fire-and-forget while the front desk is already working on the same
+    // booking, so the check that ran at the top of this function is stale by
+    // now — a check-out may have invoiced the stay itself in the meantime, and
+    // inserting over it is what used to abort the check-out's transaction and
+    // answer the desk a 500. See utils/invoice-lock.ts.
+    await prisma.$transaction(async (tx) => {
+      await lockBookingInvoice(tx, bookingId);
+      const raced = await tx.invoice.findFirst({ where: { bookingId }, select: { id: true } });
+      if (raced) return;
+
+      await tx.invoice.create({
+        data: {
+          invoiceNumber, tenantId, bookingId,
+          guestName:  `${booking.guest.firstName} ${booking.guest.lastName}`,
+          guestEmail: booking.guest.email ?? undefined,
+          guestPhone: booking.guest.phone ?? undefined,
+          status: 'DRAFT',
+          subtotal, taxRate, taxAmount: taxAmt, discountAmt: 0, total,
+          items: { create: lineItems as any },
+        },
+      });
     });
   } catch (err) {
     // Booking creation must not fail because of this — but don't let the
@@ -112,8 +127,10 @@ async function autoCreateInvoice(bookingId: string, tenantId: string) {
 const createBookingSchema = z.object({
   roomId: z.string().uuid(),
   guestId: z.string().uuid().optional(),
-  checkIn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
-  checkOut: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  // Shape only; the dates themselves are checked by parseStayDates in the
+  // handler, because a regex cannot tell February from its 31st.
+  checkIn: z.string().min(1),
+  checkOut: z.string().min(1),
   adults: z.number().int().min(1).default(1),
   children: z.number().int().min(0).default(0),
   specialRequests: z.string().optional(),
@@ -390,12 +407,11 @@ export async function bookingRoutes(app: FastifyInstance) {
       const { tenantId, sub: staffId } = request.user as JwtPayload;
       const body = createBookingSchema.parse(request.body);
 
-      const checkInDate = new Date(body.checkIn);
-      const checkOutDate = new Date(body.checkOut);
-
-      if (checkOutDate <= checkInDate) {
-        return reply.status(400).send({ success: false, error: 'Check-out must be after check-in' });
+      const dates = parseStayDates(body);
+      if (!dates.ok) {
+        return reply.status(400).send({ success: false, error: dates.error, code: dates.code });
       }
+      const { checkIn: checkInDate, checkOut: checkOutDate } = dates;
 
       // Check room exists and belongs to tenant
       const room = await db.room.findFirst({ where: { id: body.roomId, isActive: true } });
@@ -887,28 +903,60 @@ export async function bookingRoutes(app: FastifyInstance) {
       const roomId = body.roomId ?? booking.roomId;
       const now = new Date();
 
-      const [updated] = await Promise.all([
-        db.booking.update({
-          where: { id },
-          data: {
-            status:       'CHECKED_IN',
-            actualCheckIn: now,
-            checkedInBy:  checkedInByStaff,
-            roomId,
-            deposit:      body.deposit,
-            roomNotes:    body.roomNotes,
-          },
-          include: {
-            guest: { select: { id: true, firstName: true, lastName: true, email: true, phone: true } },
-            room:  { select: { number: true, name: true, type: true } },
-            payments: { select: { amount: true, method: true, status: true, processedAt: true } },
-          },
-        }),
-        db.room.update({ where: { id: roomId }, data: { status: 'OCCUPIED' } }),
-        // Record deposit payment if provided
-        ...(body.deposit
-          ? [db.payment.create({
+      /**
+       * Checking a guest in writes two facts that have to agree: the booking
+       * becomes CHECKED_IN and the room becomes OCCUPIED.
+       *
+       * These were three unordered statements in a `Promise.all`, each
+       * committing on its own. That is what let a room's status drift away
+       * from its guest: if the room write landed first and the booking write
+       * last, anything that ran in between read a room that was not yet
+       * occupied and acted on it — including `PATCH /rooms/:id/status`, whose
+       * guard against overwriting an occupied room could see the booking still
+       * CONFIRMED, write Available, and be overtaken. The pair is now one
+       * transaction, in order, so no reader can see half of a check-in.
+       * (Room Management QA 2026-10-28, RM-001.)
+       *
+       * `prisma` rather than `request.db` because the tenant extension does
+       * not reach into a transaction, so the scope is written out here: the
+       * booking was already fetched through the scoped client above, and the
+       * room is matched on `tenantId` below.
+       */
+      let updated;
+      try {
+        updated = await prisma.$transaction(async (tx) => {
+          const booking = await tx.booking.update({
+            where: { id },
+            data: {
+              status:       'CHECKED_IN',
+              actualCheckIn: now,
+              checkedInBy:  checkedInByStaff,
+              roomId,
+              deposit:      body.deposit,
+              roomNotes:    body.roomNotes,
+            },
+            include: {
+              guest: { select: { id: true, firstName: true, lastName: true, email: true, phone: true } },
+              room:  { select: { number: true, name: true, type: true } },
+              payments: { select: { amount: true, method: true, status: true, processedAt: true } },
+            },
+          });
+
+          // `updateMany` so a `roomId` override naming a room this tenant does
+          // not have changes nothing and says so, instead of raising the
+          // unscoped-update error this used to turn into a 500.
+          const moved = await tx.room.updateMany({
+            where: { id: roomId, tenantId },
+            data:  { status: 'OCCUPIED' },
+          });
+          if (moved.count === 0) {
+            throw Object.assign(new Error('Room not found'), { statusCode: 404 });
+          }
+
+          if (body.deposit) {
+            await tx.payment.create({
               data: {
+                tenantId,
                 bookingId: id,
                 amount:    body.deposit,
                 method:    'CASH',
@@ -916,9 +964,18 @@ export async function bookingRoutes(app: FastifyInstance) {
                 processedAt: now,
                 notes:     'Deposit collected at check-in',
               },
-            })]
-          : []),
-      ]);
+            });
+          }
+
+          return booking;
+        });
+      } catch (err: unknown) {
+        const e = err as { statusCode?: number; message?: string };
+        if (e.statusCode === 404) {
+          return reply.status(404).send({ success: false, error: e.message });
+        }
+        throw err;
+      }
 
       // The CHECK_IN trigger's actual moment. It was selectable in the UI and
       // accepted by the API with nothing anywhere to process it, so a sequence
@@ -979,19 +1036,10 @@ export async function bookingRoutes(app: FastifyInstance) {
           }
 
           if (paid > 0) {
-            // The status claim above holds the booking row lock. Use its current
-            // paid amount and the same tenant currency that bill() reads.
-            const settlement = await tx.booking.findUniqueOrThrow({
-              where: { id },
-              select: { paidAmount: true, totalAmount: true, tenant: { select: { currency: true } } },
-            });
-            const newPaid = Number(settlement.paidAmount) + paid;
             await tx.payment.create({
-              data: { tenantId, bookingId: id, amount: paid, currency: settlement.tenant.currency, method, status: 'PAID', processedAt: now },
+              data: { tenantId, bookingId: id, amount: paid, method, status: 'PAID', processedAt: now },
             });
-            await tx.booking.update({ where: { id }, data: {
-              paidAmount: { increment: paid }, paymentStatus: paymentStatusAfterPayment(newPaid, Number(settlement.totalAmount)),
-            } });
+            await tx.booking.update({ where: { id }, data: { paidAmount: { increment: paid } } });
           }
 
           // Priced inside the transaction, after the payment is recorded, so
@@ -1005,13 +1053,43 @@ export async function bookingRoutes(app: FastifyInstance) {
             total: billed.grandTotal, paidAmount: billed.paidAmount,
           };
 
+          // Held until this transaction ends, and taken here rather than at the
+          // top so that pricing the stay does not keep a background draft
+          // waiting. All it has to cover is deciding this booking's invoice and
+          // writing it, which is the step that was racing.
+          await lockBookingInvoice(tx, id);
+
+          // `priorInvoice` was read before this transaction opened, because the
+          // invoice number has to be minted outside it. Everything since — the
+          // claim, the payment, pricing the stay — is time in which
+          // autoCreateInvoice, fired and forgotten at booking time, can commit
+          // this booking's draft. Branching on the stale read sent the create
+          // into a unique violation on `bookingId` and rolled the whole
+          // check-out back, so the desk saw a 500 and the bill was never
+          // frozen. Both writers now take the booking's invoice lock, so this
+          // re-read is the last word rather than a narrower guess —
+          // utils/invoice-lock.ts explains why a re-read on its own, a caught
+          // P2002 or an upsert could not do the job.
+          const current = await tx.invoice.findFirst({ where: { bookingId: id }, select: { id: true } });
+
+          // Only reachable if the invoice seen before the transaction has since
+          // been detached from the booking, which leaves us holding no number
+          // to create one with. Nothing does that during a check-out; say so
+          // truthfully and let the desk retry rather than fail on a null.
+          if (!current && !reservedNumber) {
+            throw Object.assign(
+              new Error('This booking’s invoice changed while checking out — please try again'),
+              { statusCode: 409 },
+            );
+          }
+
           // Not an upsert: Prisma validates the `create` branch even when it
           // takes `update`, so the null invoice number reserved only for the
           // create path would reject every checkout that already has a draft —
           // which, because autoCreateInvoice runs at booking time, is nearly
           // all of them.
-          const invoice = priorInvoice
-            ? await tx.invoice.update({ where: { id: priorInvoice.id }, data: totals })
+          const invoice = current
+            ? await tx.invoice.update({ where: { id: current.id }, data: totals })
             : await tx.invoice.create({
                 data: {
                   ...totals,
@@ -1317,7 +1395,7 @@ export async function bookingRoutes(app: FastifyInstance) {
       });
 
       const newPaid = Number(booking.paidAmount) + amount;
-      const paymentStatus = paymentStatusAfterPayment(newPaid, Number(booking.totalAmount));
+      const paymentStatus = newPaid >= Number(booking.totalAmount) ? 'PAID' : 'PARTIAL';
 
       await db.booking.update({ where: { id }, data: { paidAmount: newPaid, paymentStatus: paymentStatus as never } });
 
@@ -1553,9 +1631,11 @@ export async function bookingRoutes(app: FastifyInstance) {
       const cur = booking.tenant.currency;
       const fmt = (n: number) => `${cur} ${n.toFixed(2)}`;
 
-      // Generate invoice number if not yet assigned
+      // Generate invoice number if not yet assigned. The number is the
+      // document's identity and is persisted now; `invoiceSentAt` is not,
+      // because nothing has been sent yet.
       const invoiceNumber = booking.invoiceNumber ?? `INV-${booking.confirmationNo}`;
-      await db.booking.update({ where: { id }, data: { invoiceNumber, invoiceSentAt: new Date() } });
+      await db.booking.update({ where: { id }, data: { invoiceNumber } });
 
       const foodRows = booking.foodOrders.flatMap(o => o.items).map(i =>
         `<tr><td style="padding:4px 8px">${i.menuItem.name} ×${i.quantity}</td><td style="padding:4px 8px;text-align:right">${fmt(i.quantity * Number(i.unitPrice))}</td></tr>`
@@ -1610,9 +1690,27 @@ export async function bookingRoutes(app: FastifyInstance) {
         </div>
       `;
 
-      await sendEmail({ to: booking.guest.email, subject: `Invoice ${invoiceNumber} — ${booking.tenant.name}`, html });
+      // `sendEmail` never throws; it answers `{ id, error }`. This route used
+      // to discard that answer, stamp `invoiceSentAt`, and tell the desk the
+      // folio had reached the guest — even on a server with no email provider,
+      // where nothing had been sent at all. A desk that believes the invoice
+      // went out does not hand the guest a printed copy.
+      const verdict = deliveryVerdict(await sendEmail({
+        to: booking.guest.email,
+        subject: `Invoice ${invoiceNumber} — ${booking.tenant.name}`,
+        html,
+      }));
 
-      return reply.send({ success: true, data: { invoiceNumber, sentTo: booking.guest.email } });
+      if (!verdict.delivered) {
+        return reply.status(verdict.status).send({
+          success: false, error: verdict.error, code: verdict.code,
+          data: { invoiceNumber } as unknown,
+        });
+      }
+
+      await db.booking.update({ where: { id }, data: { invoiceSentAt: new Date() } });
+
+      return reply.send({ success: true, data: { invoiceNumber, sentTo: booking.guest.email, id: verdict.id } });
     },
   });
 
