@@ -12,6 +12,7 @@ import {
   VehicleType, VehicleAvailability, RentalStatus,
 } from '@prisma/client';
 import bcrypt from 'bcryptjs';
+import { randomBytes } from 'node:crypto';
 import { purgeGuestDocumentFiles } from '../utils/guest-documents';
 
 const prisma = new PrismaClient();
@@ -269,7 +270,14 @@ export async function seedDemo(opts: { refresh?: boolean } = {}) {
   console.log(`✅ Tenant: ${demo.name}`);
 
   // ── Demo Users ───────────────────────────────────────────────────────────────
-  const passwordHash = await bcrypt.hash('Demo@ResortPro2026!', 12);
+  // The demo is entered through /try (POST /api/auth/demo-login), which needs
+  // no password. A fixed password here was printed in this public repository,
+  // so anyone could sign in through the normal login form and get a long-lived
+  // session as the demo owner. Each run now gets a random one that nobody
+  // knows. Set SEED_DEMO_PASSWORD only on a local machine if you want to sign
+  // in to the demo with the ordinary form.
+  const demoPassword = process.env.SEED_DEMO_PASSWORD || randomBytes(24).toString('base64');
+  const passwordHash = await bcrypt.hash(demoPassword, 12);
 
   const demoOwner = await prisma.user.upsert({
     where: { tenantId_email: { tenantId: demo.id, email: 'demo@resortpro.site' } },
