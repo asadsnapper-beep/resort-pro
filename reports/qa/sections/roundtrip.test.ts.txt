@@ -1,0 +1,51 @@
+import {it,expect} from "vitest"
+import {buildApp} from "../../src/app"
+import {prisma} from "@resort-pro/database"
+import {verifyOwnerAndLogin} from "../helpers/auth"
+it("round trips independent section fixtures",async()=>{
+ if(new URL(process.env.DATABASE_URL!).pathname!=="/qa_sections_roundtrip")throw Error("use isolated QA database")
+ const app=await buildApp(),slug="parts-"+Date.now(),email=slug+"@example.test",password="Demo!"+slug
+ try{
+ const reg=await app.inject({method:"POST",url:"/api/auth/register",payload:{resortName:"QA Resort",slug,firstName:"QA",lastName:"Owner",email,password}})
+ expect(reg.statusCode).toBe(201)
+ const tenantId=reg.json().data.tenant.id
+ const token=await verifyOwnerAndLogin(app,{tenantId,email,password,slug})
+ await prisma.tenant.update({where:{id:tenantId},data:{plan:"ENTERPRISE",planStatus:"active"}})
+ await prisma.tenantFeatureFlag.updateMany({where:{tenantId},data:{enabled:true}})
+ const headers={authorization:"Bearer "+token},name="QA Lodge",today=new Date().toISOString(),ids:Record<string,string>={}
+ const failures:string[]=[]
+ async function check(id:string,path:string,payload:Record<string,unknown>){
+ const url="/api/"+path
+ const bad=await app.inject({method:"POST",url,headers,payload:{}})
+ const saved=await app.inject({method:"POST",url,headers,payload})
+ const key=saved.json().data?.id
+ const list=await app.inject({method:"GET",url,headers})
+ const read=!!key&&list.body.includes(key)
+ ids[id]=key
+ console.log("ROUND",JSON.stringify({id,path,empty:bad.statusCode,create:saved.statusCode,list:list.statusCode,read}))
+ if(!read||bad.statusCode<400||bad.statusCode>=500||saved.statusCode>=300||list.statusCode!==200)failures.push(id)
+ }
+ await check("RB-02","rooms",{number:"101",name,type:"STANDARD",maxOccupancy:2,basePrice:2500})
+ const roomId=ids["RB-02"]
+ await check("RB-01","properties",{name,slug:"lodge"})
+ await check("RB-03","rate-plans",{name,type:"WEEKEND",price:2850})
+ await check("RB-04","packages",{name,price:200})
+ await check("RB-10","venues",{name,capacity:20})
+ await check("RB-11","corporate-accounts",{companyName:name,contactName:"Manager",contactEmail:email,contactPhone:"01700000000"})
+ await check("RB-12","vehicles",{name,type:"CAR"})
+ await check("OV-05","expenses",{date:today.slice(0,10),category:"UTILITIES",description:name,amount:125})
+ await check("OP-03","maintenance",{roomId,issueType:"AC",description:name})
+ await check("OP-04","assets",{name,category:"FURNITURE"})
+ await check("FB-01","menu",{name,price:150,category:"LUNCH"})
+ await check("FB-03","restaurant/tables",{tableNumber:1})
+ await check("FB-04","inventory",{name,category:"LINEN",unit:"pcs",currentStock:8,minimumStock:2,unitCost:100})
+ await check("MK-01","offers",{title:name,type:"PERCENTAGE",value:10,validFrom:today,validTo:new Date(Date.now()+86400000).toISOString()})
+ await check("BX-05","lost-found",{description:"Blue umbrella"})
+ await check("BX-06","minibar/catalog",{name,price:50})
+ await check("BX-07","laundry",{roomId,itemCount:2})
+ await check("BX-10","training",{title:name,scheduledDate:new Date(Date.now()+86400000).toISOString()})
+ await check("BX-11","vendors",{name})
+ await check("BX-12","purchase-orders",{vendorId:ids["BX-11"],items:[{inventoryItemId:ids["FB-04"],quantityOrdered:3,unitCost:100}]})
+ expect(failures).toEqual([])
+ }finally{await prisma.tenant.deleteMany({where:{slug}});await app.close()}
+},120000)

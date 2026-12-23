@@ -4,8 +4,20 @@ This directory is the permanent archive for quality-assurance reports produced f
 
 ## Reports
 
+Start with the [19 December section results and developer handoffs](sections/README.md). Each feature has its own evidence and next verification steps.
+
+19 December follow-up — [Guest Support](2026-12-19-guest-support-qa.md) · [My Shares](2026-12-19-my-shares-qa.md) · [38 other dashboard destinations besides Support](2026-12-19-sidebar-browser-check.md)
+
+Start with the [hands-free developer runbook](./developer/README.md). It links the implementation queue, acceptance checks and rollback guidance.
+
 | Date | Report | Scope | Overall result |
 |---|---|---|---|
+| 2026-12-19 | [Loyalty](./2026-12-19-loyalty-program-deep-qa.md) | GU-02 ledger and browser flows | NO-GO |
+| 2026-12-19 | [Booking checkout](./2026-12-19-booking-checkout-qa.md) | RB-06 partial coverage | NO-GO |
+| 2026-12-19 | [Focused reruns](./2026-12-19-regression-runs.md) | API suite selections | 436/440 distinct cases passed |
+| 2026-12-16 | [Guest Profiles & Documents deep QA](./2026-12-16-guest-profiles-documents-deep-qa.md) | Guest CRUD, roles, booking-history integrity, identity/DOB validation, document privacy/erasure, desktop/mobile and accessibility | **NO-GO:** deleting a past guest destroys completed history; seven Major workflow/data gaps |
+| 2026-12-15 | [Master feature inventory & part-by-part QA plan](./2026-12-15-master-feature-inventory-and-part-test-plan.md) | 39 sidebar features, 13 Settings tabs, 22 Super Admin areas, public products, hidden business modules and cross-cutting release gates | Source-of-truth checklist; dedicated testing in progress |
+| 2026-12-15 | [Remote QA environment baseline](./2026-12-15-remote-environment-baseline-qa.md) | Hetzner isolation, migrations/seed, typechecks, production builds, design ratchet and 1,368 maintained API tests | **Conditional:** builds pass; 1,364 tests pass and 4 fail |
 | 2026-09-08 | [Full project QA audit](./2026-09-08-full-project-qa.md) | API, build, routes, E2E, UI, accessibility, SEO, security | Core system healthy; release blockers remain |
 | 2026-09-09 | [Settings deep QA audit](./2026-09-09-settings-deep-qa.md) | Every Settings tab, persistence, roles, integrations, desktop/mobile | Not production-ready |
 | 2026-09-09 | [Dashboard Overview deep QA](./2026-09-09-dashboard-overview-deep-qa.md) | Sidebar inventory plus Dashboard, Analytics, Invoices, Expenses, Reports | Passed with major gaps |

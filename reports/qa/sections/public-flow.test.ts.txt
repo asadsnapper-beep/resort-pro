@@ -1,0 +1,61 @@
+import {vi} from "vitest"
+vi.mock("../../src/jobs/ical-sync",async importOriginal=>({...await importOriginal<object>(),syncCalendarsForRoom:vi.fn(async()=>[])}))
+import {it,expect} from "vitest"
+import {buildApp} from "../../src/app"
+import {prisma} from "@resort-pro/database"
+import {verifyOwnerAndLogin} from "../helpers/auth"
+it("round trips independent section fixtures",async()=>{
+ if(new URL(process.env.DATABASE_URL!).pathname!=="/qa_sections_roundtrip")throw Error("use isolated QA database")
+ const app=await buildApp(),slug="parts-"+Date.now(),email=slug+"@example.test",password="Demo!"+slug
+ try{
+ const reg=await app.inject({method:"POST",url:"/api/auth/register",payload:{resortName:"QA Resort",slug,firstName:"QA",lastName:"Owner",email,password}})
+ expect(reg.statusCode).toBe(201)
+ const tenantId=reg.json().data.tenant.id
+ const token=await verifyOwnerAndLogin(app,{tenantId,email,password,slug})
+ await prisma.tenant.update({where:{id:tenantId},data:{plan:"ENTERPRISE",planStatus:"active"}})
+ await prisma.tenantFeatureFlag.updateMany({where:{tenantId},data:{enabled:true}})
+ const headers={authorization:"Bearer "+token},name="QA Lodge",today=new Date().toISOString(),ids:Record<string,string>={}
+
+ const day=(n:number)=>new Date(Date.now()+n*86400000).toISOString().slice(0,10)
+
+ process.env.CREDENTIALS_KEY=Buffer.alloc(32,9).toString("base64")
+ const req=(method:any,url:string,payload?:any)=>app.inject({method,url,headers:url.startsWith("/api/")&&!url.includes("/discovery/resorts/")?headers:{},payload})
+ const api="/api/"
+ const roomId=(await req("POST",api+"rooms",{number:"101",name,type:"STANDARD",maxOccupancy:2,basePrice:2500})).json().data.id
+ const menuItemId=(await req("POST",api+"menu",{name,category:"LUNCH",price:125})).json().data.id
+ await req("POST",api+"restaurant/tables",{tableNumber:1})
+ for(const enabled of [false,true]){
+ const r=await req("PATCH",api+"tenant/flags/module",{flag:"restaurant_module",enabled})
+ const menu=await req("GET",api+"menu")
+ console.log("CHECK module",enabled,r.statusCode,menu.statusCode)
+ expect.soft(menu.statusCode).toBe(enabled?200:403)
+ }
+ for(const visible of [true,false]){
+ const r=await req("PATCH",api+"discovery/admin/settings",{mapVisible:visible,latitude:23.8,longitude:90.4})
+ const d=await req("GET",api+"discovery/resorts/"+slug)
+ console.log("CHECK map",visible,r.statusCode,d.statusCode)
+ expect.soft(d.statusCode).toBe(visible?200:404)
+ }
+ for(const manualInstructions of ["Reception desk",""]){
+ const save=await req("PUT",api+"payments/config",{activeGateway:"manual",testMode:true,manualInstructions})
+ const read=await req("GET",api+"payments/config")
+ console.log("CHECK gateway",save.statusCode,read.statusCode,read.json().data.manualInstructions===manualInstructions,read.json().data.testMode)
+ expect.soft(read.json().data.manualInstructions).toBe(manualInstructions)
+ }
+ const items=[{menuItemId,quantity:2}]
+ const menu=await req("GET","/table/"+slug+"/1")
+ const qr=await req("POST","/table/"+slug+"/1/order",{items,paymentMethod:"CASH"})
+ const widget=await req("POST","/embed/"+slug+"/orders",{items,guestName:"QA Visitor"})
+ const bills=await prisma.foodOrder.findMany({where:{tenantId}})
+ console.log("CHECK orders",menu.statusCode,menu.body.includes(menuItemId),qr.statusCode,widget.statusCode,bills.map(x=>Number(x.totalAmount)).join(","))
+ expect.soft(bills.map(x=>Number(x.totalAmount))).toEqual([250,250])
+ const booking={firstName:"QA",lastName:"Visitor",email:"guest"+email,roomId,checkIn:day(3),checkOut:day(5)}
+ for(const checkOut of [day(3),day(5),day(5),day(7)]){
+ const r=await req("POST","/embed/"+slug+"/book",{...booking,checkIn:checkOut===day(7)?day(5):day(3),checkOut})
+ console.log("CHECK stay",checkOut,r.statusCode,await prisma.booking.count({where:{tenantId}}))
+ }
+ const stays=await prisma.booking.findMany({where:{tenantId}})
+ expect.soft(stays.length).toBe(2)
+ console.log("CHECK amounts",stays.map(x=>x.totalAmount).join(","))
+ }finally{await prisma.tenant.deleteMany({where:{slug}});await app.close()}
+},120000)

@@ -39,23 +39,23 @@ class HousekeepingViewModel(
     private val mutableState = MutableStateFlow(HousekeepingUiState())
     val state: StateFlow<HousekeepingUiState> = mutableState.asStateFlow()
 
-    init {
-        // The queue is read from the database rather than remembered here. The
-        // sync worker empties it from outside this screen, and a housekeeper
-        // who closes the app still has changes waiting — neither is something
-        // an in-memory set can know.
-        viewModelScope.launch {
-            repository.observeQueuedTaskIds().collect { queued ->
-                mutableState.update { it.copy(queuedTaskIds = queued) }
-            }
-        }
-    }
-
     private var currentRole: String? = null
     private var currentUserId: String? = null
     private var currentTenantId: String? = null
 
+    private var queueObserver: kotlinx.coroutines.Job? = null
+
     fun loadTasks(role: String, userId: String, tenantId: String, force: Boolean = false) {
+        if (currentTenantId != tenantId || currentUserId != userId) {
+            queueObserver?.cancel()
+            queueObserver = viewModelScope.launch {
+                repository.observeQueuedTaskIds(tenantId, userId).collect { ids ->
+                    val cleared = mutableState.value.queuedTaskIds.any { it !in ids }
+                    mutableState.update { it.copy(queuedTaskIds = ids) }
+                    if (cleared) retry()
+                }
+            }
+        }
         currentRole = role
         currentUserId = userId
         currentTenantId = tenantId
@@ -77,6 +77,7 @@ class HousekeepingViewModel(
                             tasks = result.tasks,
                             syncedAt = result.syncedAt,
                             fromCache = result.fromCache,
+                            queuedTaskIds = result.queuedTaskIds,
                         )
                     }
                 }
@@ -107,7 +108,7 @@ class HousekeepingViewModel(
         val role = currentRole ?: return
         val userId = currentUserId ?: return
         val tenantId = currentTenantId ?: return
-        if (taskId in mutableState.value.updatingTaskIds) return
+        if (taskId in mutableState.value.updatingTaskIds || taskId in mutableState.value.queuedTaskIds) return
         if (newStatus !in HousekeepingPolicy.allowedNextStatuses(original.status)) return
 
         mutableState.update { state ->
@@ -140,6 +141,11 @@ class HousekeepingViewModel(
                                 }
                             },
                             updatingTaskIds = state.updatingTaskIds - taskId,
+                            queuedTaskIds = if (result.queued) {
+                                state.queuedTaskIds + taskId
+                            } else {
+                                state.queuedTaskIds - taskId
+                            },
                         )
                     }
                 }

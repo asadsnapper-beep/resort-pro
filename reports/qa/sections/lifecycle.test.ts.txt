@@ -1,0 +1,96 @@
+import {vi} from "vitest"
+vi.mock("../../src/jobs/ical-sync",async importOriginal=>({...await importOriginal<object>(),syncCalendarsForRoom:vi.fn(async()=>[])}))
+import {it,expect} from "vitest"
+import {buildApp} from "../../src/app"
+import {prisma} from "@resort-pro/database"
+import {verifyOwnerAndLogin} from "../helpers/auth"
+it("round trips independent section fixtures",async()=>{
+ if(new URL(process.env.DATABASE_URL!).pathname!=="/qa_sections_roundtrip")throw Error("use isolated QA database")
+ const app=await buildApp(),slug="parts-"+Date.now(),email=slug+"@example.test",password="Demo!"+slug
+ try{
+ const reg=await app.inject({method:"POST",url:"/api/auth/register",payload:{resortName:"QA Resort",slug,firstName:"QA",lastName:"Owner",email,password}})
+ expect(reg.statusCode).toBe(201)
+ const tenantId=reg.json().data.tenant.id
+ const token=await verifyOwnerAndLogin(app,{tenantId,email,password,slug})
+ await prisma.tenant.update({where:{id:tenantId},data:{plan:"ENTERPRISE",planStatus:"active"}})
+ await prisma.tenantFeatureFlag.updateMany({where:{tenantId},data:{enabled:true}})
+ const headers={authorization:"Bearer "+token},name="QA Lodge",today=new Date().toISOString(),ids:Record<string,string>={}
+
+ const day=(n:number)=>new Date(Date.now()+n*86400000).toISOString().slice(0,10)
+ const fields:Record<string,any>={
+ "OV-04":{notes:"QA invoice"},"OV-05":{amount:182},"RB-03":{price:3030},"RB-04":{price:255},"RB-09":{name:"QA feed"},
+ "RB-10":{capacity:44},"RB-11":{companyName:"QA Agency"},"OP-01":{position:"Supervisor"},"OP-02":{status:"IN_PROGRESS"},"OP-03":{priority:"HIGH"},
+ "FB-01":{price:225},"FB-02":{status:"PREPARING"},"FB-03":{label:"Lobby"},"FB-04":{minimumStock:3},"MK-01":{title:"Updated offer"},
+ "BX-05":{claimedBy:"QA collector"},"BX-06":{price:90},"BX-07":{status:"IN_PROGRESS"},"BX-10":{title:"New training"},
+ "BX-12":{status:"SENT"},"BX-09":{amount:125},"MK-03":{status:"draft"}
+ }
+ const remove="RB-01 RB-02 RB-03 RB-04 RB-08 RB-09 RB-10 RB-11 OV-04 OV-05 OP-01 OP-03 FB-01 FB-03 MK-01 MK-03".split(" ")
+ const paths:Record<string,string>={},results:any[]=[]
+ async function check(id:string,path:string,payload:any){
+ const url=paths[id]="/api/"+path
+ const saved=await app.inject({method:"POST",url,headers,payload})
+ const key=ids[id]=saved.json().data?.id
+ const row:any={id,path:path.replace(ids["OP-01"]||"NOID",":staffId"),create:saved.statusCode}
+ results.push(row)
+ if(!key)return
+ const update=fields[id]||{name:"Updated lodge"}
+ const [k,v]=Object.entries(update)[0]
+ row.field=k
+ const suffix:any={"OP-02":"/status","FB-02":"/status","BX-07":"/status","BX-05":"/claim","BX-12":"/send"}
+ if(!["BX-09","MK-03"].includes(id)){
+ const change=await app.inject({method:"PATCH",url:url+"/"+key+(suffix[id]||""),headers,payload:id==="BX-12"?{}:update})
+ row.patch=change.statusCode
+ }
+ const read=await app.inject({method:"GET",url,headers})
+ const obj=read.json().data
+ const rec=(Array.isArray(obj)?obj:Object.values(obj||{}).flat()).find((x:any)=>x?.id===key)
+ row.get=read.statusCode
+ row.match=!!rec&&String(rec[k])===String(v)
+ if(!row.match)row.observed=rec?String(rec[k]).slice(0,30):"missing row"
+ }
+ await check("RB-02","rooms",{number:"101",name,type:"STANDARD",maxOccupancy:2,basePrice:2500})
+ const roomId=ids["RB-02"]
+ await check("RB-01","properties",{name,slug:"lodge"})
+ await check("RB-03","rate-plans",{name,type:"WEEKEND",price:2850})
+ await check("RB-04","packages",{name,price:200})
+ await check("RB-10","venues",{name,capacity:20})
+ await check("RB-11","corporate-accounts",{companyName:name,contactName:"Manager",contactEmail:email,contactPhone:"01700000000"})
+ await check("RB-12","vehicles",{name,type:"CAR"})
+ await check("OV-05","expenses",{date:today.slice(0,10),category:"UTILITIES",description:name,amount:125})
+ await check("OP-03","maintenance",{roomId,issueType:"AC",description:name})
+ await check("OP-04","assets",{name,category:"FURNITURE"})
+ await check("FB-01","menu",{name,price:150,category:"LUNCH"})
+ await check("FB-03","restaurant/tables",{tableNumber:1})
+ await check("FB-04","inventory",{name,category:"LINEN",unit:"pcs",currentStock:8,minimumStock:2,unitCost:100})
+ await check("MK-01","offers",{title:name,type:"PERCENTAGE",value:10,validFrom:today,validTo:new Date(Date.now()+86400000).toISOString()})
+ await check("BX-05","lost-found",{description:"Blue umbrella"})
+ await check("BX-06","minibar/catalog",{name,price:50})
+ await check("BX-07","laundry",{roomId,itemCount:2})
+ await check("BX-10","training",{title:name,scheduledDate:new Date(Date.now()+86400000).toISOString()})
+ await check("BX-11","vendors",{name})
+ await check("BX-12","purchase-orders",{vendorId:ids["BX-11"],items:[{inventoryItemId:ids["FB-04"],quantityOrdered:3,unitCost:100}]})
+ await check("RB-08","group-bookings",{name,contactName:name,contactEmail:email,checkIn:day(3),checkOut:day(4)})
+ await check("OP-01","staff",{firstName:"New",lastName:"Hire",email:"s"+email,password,department:"FRONT_DESK",position:"Receptionist",hireDate:day(0),role:"STAFF"})
+ const staffId=ids["OP-01"]
+ await check("OP-02","housekeeping",{roomId,type:"DAILY",scheduledDate:day(0)})
+ await check("FB-02","food-orders",{tableNumber:"1",items:[{menuItemId:ids["FB-01"],quantity:2}]})
+ await check("MK-03","marketing/campaigns",{name,channel:"sms",message:"QA draft only"})
+ await check("OV-04","invoices",{guestName:name})
+ await check("RB-09","external-calendars",{name,roomId,icalUrl:"https://example.test/qa.ics"})
+ await check("BX-09","salary/"+staffId+"/adjustments",{type:"BONUS",amount:125,effectiveDate:day(0)})
+ for(const row of [...results].reverse()){
+ const id=row.id,url=paths[id],key=ids[id]
+ if(remove.includes(id)&&key){
+ const res=await app.inject({method:"DELETE",url:url+"/"+key,headers})
+ row.del=res.statusCode
+ const r=await app.inject({method:"GET",url,headers})
+ const data=r.json().data
+ const rec=(Array.isArray(data)?data:Object.values(data||{}).flat()).find((x:any)=>x?.id===key)
+ row.after=r.statusCode!==200?"read error":!rec?"absent":rec.isActive===false?"inactive":rec.status||"present"
+ }
+ console.log("CASE",JSON.stringify(row))
+ }
+ expect(results.length).toBe(28)
+ expect(results.filter(x=>!x.match||x.patch>=300||x.del>=300||x.del&&!["absent","inactive"].includes(x.after))).toEqual([])
+ }finally{await prisma.tenant.deleteMany({where:{slug}});await app.close()}
+},120000)

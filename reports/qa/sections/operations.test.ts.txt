@@ -1,0 +1,47 @@
+import {vi} from "vitest"
+vi.mock("../../src/jobs/ical-sync",async importOriginal=>({...await importOriginal<object>(),syncCalendarsForRoom:vi.fn(async()=>[])}))
+import {it,expect} from "vitest"
+import {buildApp} from "../../src/app"
+import {prisma} from "@resort-pro/database"
+import {verifyOwnerAndLogin} from "../helpers/auth"
+it("round trips independent section fixtures",async()=>{
+ if(new URL(process.env.DATABASE_URL!).pathname!=="/qa_sections_roundtrip")throw Error("use isolated QA database")
+ const app=await buildApp(),slug="parts-"+Date.now(),email=slug+"@example.test",password="Demo!"+slug
+ try{
+ const reg=await app.inject({method:"POST",url:"/api/auth/register",payload:{resortName:"QA Resort",slug,firstName:"QA",lastName:"Owner",email,password}})
+ expect(reg.statusCode).toBe(201)
+ const tenantId=reg.json().data.tenant.id
+ const token=await verifyOwnerAndLogin(app,{tenantId,email,password,slug})
+ await prisma.tenant.update({where:{id:tenantId},data:{plan:"ENTERPRISE",planStatus:"active"}})
+ await prisma.tenantFeatureFlag.updateMany({where:{tenantId},data:{enabled:true}})
+ const headers={authorization:"Bearer "+token},name="QA Lodge",today=new Date().toISOString(),ids:Record<string,string>={}
+ const failures:string[]=[]
+ async function check(id:string,path:string,payload:Record<string,unknown>){
+ const url="/api/"+path
+ const bad=await app.inject({method:"POST",url,headers,payload:{}})
+ const saved=await app.inject({method:"POST",url,headers,payload})
+ const key=saved.json().data?.id
+ const list=await app.inject({method:"GET",url,headers})
+ const read=!!key&&list.body.includes(key)
+ ids[id]=key
+ console.log("ROUND",JSON.stringify({id,path,empty:bad.statusCode,create:saved.statusCode,list:list.statusCode,read}))
+ if(!read||bad.statusCode<400||bad.statusCode>=500||saved.statusCode>=300||list.statusCode!==200)failures.push(id)
+ }
+ await check("RB-02","rooms",{number:"101",name,type:"STANDARD",maxOccupancy:2,basePrice:2500})
+ const roomId=ids["RB-02"]
+ const day=(n:number)=>new Date(Date.now()+n*86400000).toISOString().slice(0,10)
+ await check("OP-01","staff",{firstName:"New",lastName:"Hire",email:"s"+email,password,department:"FRONT_DESK",position:"Receptionist",hireDate:day(0),role:"STAFF"})
+ const staffId=ids["OP-01"]
+ await check("OV-04","invoices",{guestName:name})
+ await check("RB-09","external-calendars",{name,roomId,icalUrl:"https://example.test/qa.ics"})
+ await check("BX-09","salary/"+staffId+"/adjustments",{type:"BONUS",amount:125,effectiveDate:day(0)})
+ const mark=await app.inject({method:"POST",url:"/api/attendance/mark",headers,payload:{staffId,date:day(0),status:"ON_LEAVE"}})
+ const list=await app.inject({method:"GET",url:"/api/attendance?date="+day(0),headers})
+ console.log("CHECK mark",mark.statusCode,list.statusCode,list.body.includes("ON_LEAVE"),list.body.includes(staffId))
+ for(const path of ["billing/status","dashboard","dashboard/analytics","front-desk/room-map","reports/daily","tenant/flags/modules"]){
+ const r=await app.inject({method:"GET",url:"/api/"+path,headers})
+ console.log("CHECK",path,r.statusCode,r.body.includes(roomId))
+ }
+ expect(failures).toEqual([])
+ }finally{await prisma.tenant.deleteMany({where:{slug}});await app.close()}
+},120000)

@@ -1,0 +1,64 @@
+import {vi} from "vitest"
+vi.mock("../../src/jobs/ical-sync",async importOriginal=>({...await importOriginal<object>(),syncCalendarsForRoom:vi.fn(async()=>[])}))
+import {it,expect} from "vitest"
+import {buildApp} from "../../src/app"
+import {prisma} from "@resort-pro/database"
+import {verifyOwnerAndLogin} from "../helpers/auth"
+it("round trips independent section fixtures",async()=>{
+ if(new URL(process.env.DATABASE_URL!).pathname!=="/qa_sections_roundtrip")throw Error("use isolated QA database")
+ const app=await buildApp(),slug="parts-"+Date.now(),email=slug+"@example.test",password="Demo!"+slug
+ try{
+ const reg=await app.inject({method:"POST",url:"/api/auth/register",payload:{resortName:"QA Resort",slug,firstName:"QA",lastName:"Owner",email,password}})
+ expect(reg.statusCode).toBe(201)
+ const tenantId=reg.json().data.tenant.id
+ const token=await verifyOwnerAndLogin(app,{tenantId,email,password,slug})
+ await prisma.tenant.update({where:{id:tenantId},data:{plan:"ENTERPRISE",planStatus:"active"}})
+ await prisma.tenantFeatureFlag.updateMany({where:{tenantId},data:{enabled:true}})
+ const headers={authorization:"Bearer "+token},name="QA Lodge",today=new Date().toISOString(),ids:Record<string,string>={}
+
+ const day=(n:number)=>new Date(Date.now()+n*86400000).toISOString().slice(0,10)
+
+ process.env.CREDENTIALS_KEY=Buffer.alloc(32,9).toString("base64")
+ const req=(method:any,url:string,payload?:any)=>app.inject({method,url,headers:url.startsWith("/api/")&&!url.includes("/discovery/resorts/")?headers:{},payload})
+ const api="/api/"
+ const roomId=(await req("POST",api+"rooms",{number:"101",name,type:"STANDARD",maxOccupancy:2,basePrice:2500})).json().data.id
+
+ await req("PATCH",api+"tenant",{currency:"USD"})
+ const path=api+"bookings"
+ const payload={roomId,guestFirstName:"QA",guestLastName:"Lodge",guestEmail:"guest"+email,checkIn:day(5),checkOut:day(7),adults:1,children:0}
+ console.log("CHECK currency",(await req("GET",api+"tenant")).json().data.currency)
+ const create=await req("POST",path,payload)
+ const id=create.json().data.id,base=path+"/"+id+"/"
+ const get=()=>prisma.booking.findUniqueOrThrow({where:{id}})
+
+ await req("PATCH",base+"check-in",{})
+ const bookingId=id
+ const minibarItemId=(await req("POST",api+"minibar/catalog",{name:"Water",price:50})).json().data.id
+ const entry=(await req("POST",api+"minibar/consumption",{roomId,bookingId,items:[{minibarItemId,quantity:2}]})).json().data[0]
+ const order=(await req("POST",api+"laundry",{roomId,bookingId,itemCount:2,cost:70})).json().data
+ for(const status of ["IN_PROGRESS","READY","DELIVERED"])console.log("CHECK laundry",status,(await req("PATCH",api+"laundry/"+order.id+"/status",{status})).statusCode)
+ const water={description:"Minibar: Water x2",amount:50,quantity:2}
+ for(const item of [water,water,{description:"Laundry: WASH (2 items)",amount:70,quantity:1}])console.log("CHECK line",(await req("POST",base+"invoice/extras",item)).statusCode)
+ for(const path of ["minibar/consumption/"+entry.id,"laundry/"+order.id])console.log("CHECK billed",(await req("PATCH",api+path+"/billed",{})).statusCode)
+ const lines=await prisma.invoiceExtra.findMany({where:{bookingId}})
+ console.log("CHECK extras",lines.length,lines.reduce((s,x)=>s+Number(x.amount)*x.quantity,0))
+ const rooms=async()=> (await prisma.room.findUniqueOrThrow({where:{id:roomId}})).status
+ const ticket=(await req("POST",api+"maintenance",{roomId,issueType:"AC",description:"Repair"})).json().data
+ console.log("CHECK fault",await rooms())
+ const checkout=await req("PATCH",base+"check-out",{additionalPayment:0,paymentMethod:"CASH"})
+ console.log("CHECK checkout",checkout.statusCode,await rooms())
+ const task=await prisma.housekeepingTask.findFirstOrThrow({where:{roomId}})
+ const finish=await req("PATCH",api+"housekeeping/"+task.id+"/status",{status:"COMPLETED"})
+ console.log("CHECK clean",finish.statusCode,await rooms())
+ const resolve=await req("PATCH",api+"maintenance/"+ticket.id+"/resolve",{})
+ console.log("CHECK resolve",resolve.statusCode,await rooms())
+ const reopen=await req("PATCH",api+"maintenance/"+ticket.id,{status:"OPEN"})
+ console.log("CHECK reopen",reopen.statusCode,await rooms(),!!reopen.json().data?.resolvedAt)
+ const lookup=await req("GET","/site/"+slug+"/availability?checkIn="+day(9)+"&checkOut="+day(10))
+ const reopened=await prisma.maintenanceTicket.findUniqueOrThrow({where:{id:ticket.id}})
+ console.log("CHECK public",lookup.statusCode,lookup.body.includes(roomId),reopened.status,!!reopened.resolvedAt)
+ expect.soft(lookup.body.includes(roomId)).toBe(false)
+ expect.soft(lines.length).toBe(2)
+ expect.soft(await rooms()).toBe("MAINTENANCE")
+ }finally{await new Promise(resolve=>setTimeout(resolve,1200));await prisma.tenant.deleteMany({where:{slug}});await app.close()}
+},120000)

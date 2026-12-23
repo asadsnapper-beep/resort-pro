@@ -1,8 +1,10 @@
 package site.resortpro.android.feature.walkin
 
 import java.io.IOException
-import okhttp3.MediaType.Companion.toMediaType
+import java.io.File
 import okhttp3.MultipartBody
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.RequestBody.Companion.asRequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.json.Json
@@ -15,6 +17,8 @@ import site.resortpro.android.core.network.RateQuoteDto
 import site.resortpro.android.core.network.RoomDto
 import site.resortpro.android.core.network.WalkInBookingDto
 import site.resortpro.android.core.network.WalkInRequest
+
+class UploadIdentityMismatchException : Exception("Server returned an unexpected upload identity")
 
 class WalkInRepository(
     private val api: AuthApi,
@@ -32,30 +36,30 @@ class WalkInRepository(
         api.createWalkIn(request).requireData()
     }
 
-    /**
-     * Attach a photographed ID to the stay that was just created.
-     *
-     * Deliberately separate from [create]: the booking is the thing the guest
-     * is standing there waiting for, and a failed upload must not undo a
-     * check-in that already happened. The caller decides what to say about it.
-     */
-    suspend fun uploadDocument(
-        guestId: String,
-        bookingId: String,
-        docType: String,
-        jpeg: ByteArray,
-    ) = call {
-        val file = MultipartBody.Part.createFormData(
-            "file",
-            "guest-document.jpg",
-            jpeg.toRequestBody("image/jpeg".toMediaType()),
-        )
-        api.uploadGuestDocument(
-            guestId = guestId,
-            file = file,
-            docType = docType.toRequestBody("text/plain".toMediaType()),
-            bookingId = bookingId.toRequestBody("text/plain".toMediaType()),
-        ).requireData()
+    suspend fun uploadImage(guestId: String, bookingId: String, docType: String, file: File) = call {
+        val type = "text/plain".toMediaType()
+        val part = MultipartBody.Part.createFormData("file", "capture.jpg", file.asRequestBody("image/jpeg".toMediaType()))
+        val uploaded = api.uploadGuestImage(guestId, docType.toRequestBody(type), bookingId.toRequestBody(type), part).requireData()
+        if (uploaded.docType != docType || uploaded.bookingId != bookingId) {
+            throw ApiException(409, null, "Image was saved without the expected type or booking. Check guest documents before uploading again.")
+        }
+        uploaded
+    }
+
+    suspend fun supportsSafeRetry(): Boolean = try {
+        api.guestImageCapabilities().body()?.data?.idempotencyVersion == 1
+    } catch (_: IOException) {
+        false
+    }
+
+    suspend fun uploadSavedImage(guestId: String, bookingId: String, docType: String, uploadId: String, bytes: ByteArray) = call {
+        val type = "text/plain".toMediaType()
+        val part = MultipartBody.Part.createFormData("file", "capture.jpg", bytes.toRequestBody("image/jpeg".toMediaType()))
+        val uploaded = api.uploadGuestImage(guestId, docType.toRequestBody(type), bookingId.toRequestBody(type), part, uploadId).requireData()
+        if (uploaded.id != uploadId || uploaded.docType != docType || uploaded.bookingId != bookingId) {
+            throw UploadIdentityMismatchException()
+        }
+        uploaded
     }
 
     private suspend fun <T> call(block: suspend () -> T): T = try {

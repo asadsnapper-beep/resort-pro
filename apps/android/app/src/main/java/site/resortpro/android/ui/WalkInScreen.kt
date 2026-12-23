@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.ui.platform.testTag
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
@@ -100,6 +101,13 @@ fun WalkInScreen(
                 ) {
                     TextButton(onClick = onBack, enabled = !state.isSubmitting) { Text("Back") }
                     TextButton(onClick = onLogout, enabled = !state.isSubmitting) { Text("Sign out") }
+                }
+                state.pendingImageError?.let { Text(it) }
+                state.imageUploadMessage?.let { Text(it) }
+                if (state.pendingImageCount > 0) {
+                    TextButton(onClick = viewModel::retryPendingImages, enabled = !state.uploadingImages && !state.isSubmitting) {
+                        Text("Retry saved photos (${state.pendingImageCount})")
+                    }
                 }
                 Text("New walk-in", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
                 Text(
@@ -289,13 +297,13 @@ fun WalkInSubmissionControls(
     onAcknowledgeUncertain: () -> Unit,
 ) {
     if (submissionUncertain) {
-        TextButton(onClick = onAcknowledgeUncertain) {
+        TextButton(modifier = Modifier.testTag("walkInAcknowledgeUncertain"), onClick = onAcknowledgeUncertain) {
             Text("I checked Front Desk — allow retry")
         }
     }
     Button(
         onClick = onSubmit,
-        modifier = Modifier.fillMaxWidth().height(54.dp),
+        modifier = Modifier.testTag("walkInSubmit").fillMaxWidth().height(54.dp),
         enabled = canSubmit && !isSubmitting && !submissionUncertain,
     ) {
         if (isSubmitting) CircularProgressIndicator(Modifier.height(22.dp), strokeWidth = 2.dp)
@@ -677,6 +685,7 @@ private fun CapturedDocumentThumbnail(
 }
 
 private fun documentTypeLabel(type: String): String = when (type) {
+    GuestDocumentType.GUEST_PHOTO -> "Guest photo"
     GuestDocumentType.NATIONAL_ID -> "NID"
     GuestDocumentType.PASSPORT -> "Passport"
     GuestDocumentType.DRIVERS_LICENSE -> "Licence"

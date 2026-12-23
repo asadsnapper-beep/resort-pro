@@ -1,0 +1,44 @@
+import {vi} from "vitest"
+vi.mock("../../src/jobs/ical-sync",async importOriginal=>({...await importOriginal<object>(),syncCalendarsForRoom:vi.fn(async()=>[])}))
+import {it,expect} from "vitest"
+import {buildApp} from "../../src/app"
+import {prisma} from "@resort-pro/database"
+import {verifyOwnerAndLogin} from "../helpers/auth"
+it("round trips independent section fixtures",async()=>{
+ if(new URL(process.env.DATABASE_URL!).pathname!=="/qa_sections_roundtrip")throw Error("use isolated QA database")
+ const app=await buildApp(),slug="parts-"+Date.now(),email=slug+"@example.test",password="Demo!"+slug
+ try{
+ const reg=await app.inject({method:"POST",url:"/api/auth/register",payload:{resortName:"QA Resort",slug,firstName:"QA",lastName:"Owner",email,password}})
+ expect(reg.statusCode).toBe(201)
+ const tenantId=reg.json().data.tenant.id
+ const token=await verifyOwnerAndLogin(app,{tenantId,email,password,slug})
+ await prisma.tenant.update({where:{id:tenantId},data:{plan:"ENTERPRISE",planStatus:"active"}})
+ await prisma.tenantFeatureFlag.updateMany({where:{tenantId},data:{enabled:true}})
+ const headers={authorization:"Bearer "+token},name="QA Lodge",today=new Date().toISOString(),ids:Record<string,string>={}
+
+ const day=(n:number)=>new Date(Date.now()+n*86400000).toISOString().slice(0,10)
+
+ process.env.CREDENTIALS_KEY=Buffer.alloc(32,9).toString("base64")
+ const req=(method:any,url:string,payload?:any)=>app.inject({method,url,headers:url.startsWith("/api/")&&!url.includes("/discovery/resorts/")?headers:{},payload})
+ const api="/api/"
+ const roomId=(await req("POST",api+"rooms",{number:"101",name,type:"STANDARD",maxOccupancy:2,basePrice:2500})).json().data.id
+ const booking={firstName:"QA",lastName:"Visitor",email:"guest"+email,roomId,checkIn:day(3),checkOut:day(5)}
+
+ const {expireStalePendingBookings}=await import("../../src/jobs/expire-pending-bookings")
+ const created=[]
+ for(let i=0;i<3;i++){
+ const r=await req("POST","/site/"+slug+"/book",{...booking,checkIn:day(2+3*i),checkOut:day(4+3*i)})
+ expect(r.statusCode).toBe(201)
+ const b=await prisma.booking.findFirstOrThrow({where:{tenantId,checkIn:new Date(day(2+3*i))}})
+ created.push(b.id)
+ if(i>0)await prisma.booking.update({where:{id:b.id},data:{createdAt:new Date(Date.now()-7200000),paidAmount:i===2?75:0}})
+ }
+ const before=await req("GET","/site/"+slug+"/availability?checkIn="+day(5)+"&checkOut="+day(7))
+ const one=await expireStalePendingBookings(),two=await expireStalePendingBookings()
+ const after=await req("GET","/site/"+slug+"/availability?checkIn="+day(5)+"&checkOut="+day(7))
+ const states=await Promise.all(created.map(async id=>(await prisma.booking.findUniqueOrThrow({where:{id}})).status))
+ console.log("CHECK expiry",one,two,states.join(","),before.body.includes(roomId),after.body.includes(roomId))
+ expect(states).toEqual(["PENDING","CANCELLED","PENDING"])
+ expect(two).toBe(0)
+ }finally{await prisma.tenant.deleteMany({where:{slug}});await app.close()}
+},120000)

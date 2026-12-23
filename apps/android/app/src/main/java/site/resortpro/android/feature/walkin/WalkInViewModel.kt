@@ -1,5 +1,9 @@
 package site.resortpro.android.feature.walkin
 
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import site.resortpro.android.BuildConfig
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -21,6 +25,10 @@ import site.resortpro.android.core.network.WalkInRequest
 import site.resortpro.android.feature.rooms.AvailabilityValidator
 
 data class WalkInUiState(
+    val pendingImageCount: Int = 0,
+    val pendingImageError: String? = null,
+    val imageUploadMessage: String? = null,
+    val uploadingImages: Boolean = false,
     val guestName: String = "",
     val guestPhone: String = "",
     val checkIn: String = walkInDate(0),
@@ -58,10 +66,30 @@ data class WalkInUiState(
 
 class WalkInViewModel(
     private val repository: WalkInRepository,
+    private val pending: PendingGuestImages,
+    private val tenantId: String,
+    private val userId: String,
 ) : ViewModel() {
     private val mutableState = MutableStateFlow(WalkInUiState())
     val state: StateFlow<WalkInUiState> = mutableState.asStateFlow()
     private var prepared = false
+
+    init { refreshPending() }
+
+    private fun refreshPending() {
+        viewModelScope.launch {
+            try {
+                check(tenantId.isNotBlank() && userId.isNotBlank())
+                val count = withContext(Dispatchers.IO) { pending.list(storageTenant(), userId).size }
+                mutableState.update { it.copy(pendingImageCount = count, pendingImageError = null) }
+            } catch (error: CancellationException) { throw error }
+            catch (_: Exception) {
+                mutableState.update { it.copy(pendingImageError = "Saved photos cannot be read on this device. Contact your administrator; do not retake them until guest documents are checked.") }
+            }
+        }
+    }
+
+    private fun storageTenant() = "${BuildConfig.API_BASE_URL}|$tenantId"
 
     fun prepare() {
         if (prepared) return
@@ -243,21 +271,34 @@ class WalkInViewModel(
                 if (jpeg == null) {
                     DocumentSendResult.UNREADABLE
                 } else {
-                    repository.uploadDocument(
-                        guestId = booking.guestId,
-                        bookingId = booking.id,
-                        docType = document.docType,
-                        jpeg = jpeg,
-                    )
+                    check(tenantId.isNotBlank() && userId.isNotBlank())
+                    val saved = encrypted.getOrPut(document.path) {
+                        withContext(Dispatchers.IO) {
+                            pending.saveBytes(storageTenant(), userId, booking.guestId, booking.id, document.docType, jpeg)
+                        }
+                    }
+                    if (saved.quarantined || !repository.supportsSafeRetry()) return@sendDocuments DocumentSendResult.FAILED
+                    try {
+                        repository.uploadSavedImage(saved.guestId, saved.bookingId, saved.docType, saved.id, pending.bytes(saved))
+                    } catch (error: UploadIdentityMismatchException) {
+                        encrypted[document.path] = saved.copy(quarantined = true)
+                        withContext(Dispatchers.IO) { pending.quarantine(saved) }
+                        throw error
+                    }
+                    withContext(Dispatchers.IO) { pending.remove(saved) }
+                    encrypted.remove(document.path)
                     DocumentSendResult.SENT
                 }
-            } catch (error: Throwable) {
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
                 DocumentSendResult.FAILED
             }
         },
         discard = { document -> File(document.path).delete() },
     )
 
+    private val encrypted = mutableMapOf<String, PendingGuestImage>()
     /**
      * Try the photographs that did not go up the first time.
      *
@@ -286,6 +327,7 @@ class WalkInViewModel(
     }
 
     fun submit() {
+        if (mutableState.value.uploadingImages) return
         val current = mutableState.value
         if (current.isSubmitting || current.submissionUncertain || current.createdBooking != null) return
         val validation = WalkInValidator.validate(
@@ -373,8 +415,10 @@ class WalkInViewModel(
     }
 
     fun startAnother() {
+        encrypted.clear()
         discardPendingDocuments()
         mutableState.value = WalkInUiState()
+        refreshPending()
         prepared = false
         prepare()
     }
@@ -396,11 +440,50 @@ class WalkInViewModel(
         mutableState.value.documents.forEach { File(it.path).delete() }
     }
 
-    class Factory(private val repository: WalkInRepository) : ViewModelProvider.Factory {
+    fun retryPendingImages() {
+        if (mutableState.value.uploadingImages || mutableState.value.isSubmitting) return
+        mutableState.update { it.copy(uploadingImages = true, imageUploadMessage = null) }
+        viewModelScope.launch {
+            try { uploadPending() }
+            finally { mutableState.update { it.copy(uploadingImages = false) }; refreshPending() }
+        }
+    }
+
+    private suspend fun uploadPending() {
+        try {
+            check(tenantId.isNotBlank() && userId.isNotBlank())
+            val items = withContext(Dispatchers.IO) { pending.list(storageTenant(), userId) }
+            if (items.isEmpty()) return
+            if (!repository.supportsSafeRetry()) {
+                mutableState.update { it.copy(imageUploadMessage = "Photos are encrypted on this device. Upload will be available when the server supports safe retry; please try again later.") }
+                return
+            }
+            for (item in items) {
+                if (item.quarantined) {
+                    mutableState.update { it.copy(imageUploadMessage = "A photo needs manual review. Check guest documents and contact your administrator before trying again.") }
+                    continue
+                }
+                try {
+                    repository.uploadSavedImage(item.guestId, item.bookingId, item.docType, item.id, pending.bytes(item))
+                } catch (error: UploadIdentityMismatchException) {
+                    withContext(Dispatchers.IO) { pending.quarantine(item) }
+                    mutableState.update { it.copy(imageUploadMessage = "The server returned an unexpected response. This photo is paused; check guest documents and contact your administrator.") }
+                    return
+                }
+                withContext(Dispatchers.IO) { pending.remove(item) }
+            }
+            if (items.none { it.quarantined }) mutableState.update { it.copy(imageUploadMessage = "Guest photos uploaded.") }
+        } catch (error: CancellationException) { throw error }
+        catch (_: Exception) {
+            mutableState.update { it.copy(imageUploadMessage = "Upload not confirmed. The encrypted photos remain on this device; retry when connected. Check guest documents if the server response was unexpected.") }
+        }
+    }
+
+    class Factory(private val repository: WalkInRepository, private val pending: PendingGuestImages, private val tenantId: String, private val userId: String) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
             require(modelClass.isAssignableFrom(WalkInViewModel::class.java))
-            return WalkInViewModel(repository) as T
+            return WalkInViewModel(repository, pending, tenantId, userId) as T
         }
     }
 }
